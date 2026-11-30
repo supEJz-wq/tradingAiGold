@@ -1,0 +1,14 @@
+{
+  "venvPath": ".",
+  "venv": ".venv",
+  "pythonVersion": "3.12",
+  "pythonPlatform": "Windows",
+  "extraPaths": ["backend", "."],
+  "executionEnvironments": [
+    {
+      "root": ".",
+      "extraPaths": ["backend", "."]
+    }
+  ],
+  "exclude": ["frontend/node_modules", ".venv", "skills"]
+}

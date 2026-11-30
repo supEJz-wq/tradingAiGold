@@ -1,0 +1,63 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+*.egg-info/
+build/
+dist/
+
+# Environment & Secrets (never commit real .env or credentials)
+.env
+.env.*
+!.env.example
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+*.crt
+*.secret
+*.secrets
+
+# Local Databases & Model Binaries
+*.db
+*.sqlite
+*.sqlite3
+*.bak
+*.mdf
+*.ldf
+*.joblib
+*.pkl
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/coverage/
+npm-debug.log*
+
+# Storage & Logs
+*.log
+storage/logs/*.log
+storage/raw/*
+storage/processed/*
+storage/models/*
+!storage/logs/.gitkeep
+!storage/models/.gitkeep
+
+# OS / IDE / Local Agent Tooling
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.agents/
+skills/

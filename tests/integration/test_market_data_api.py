@@ -1,0 +1,104 @@
+from datetime import datetime
+from decimal import Decimal
+
+from app.database.session import engine
+from app.main import app
+from app.services.market_data.ingestion import MarketDataIngestionService
+from app.services.mt5.client import AccountSummary, SymbolSpec
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+client = TestClient(app)
+
+
+def test_read_only_market_data_endpoints_return_200():
+    for path in (
+        "/api/v1/market-data/status",
+        "/api/v1/market-data/symbols",
+        "/api/v1/market-data/imports",
+        "/api/v1/market-data/quality-issues",
+    ):
+        response = client.get(path)
+        assert response.status_code == 200, f"{path} failed: {response.text}"
+
+
+def test_idempotent_candle_ingestion_on_goldai_db():
+    connection = engine.connect()
+    transaction = connection.begin()
+    db = Session(bind=connection, join_transaction_mode="create_savepoint")
+    try:
+        service = MarketDataIngestionService(db=db)
+        account = AccountSummary(
+            login=999999,
+            company="Pytest Synthetic Broker",
+            server="Pytest-Demo",
+            trade_mode=0,
+            is_demo=True,
+        )
+        spec = SymbolSpec(
+            symbol_name="XAUUSD",
+            contract_size=Decimal(100),
+            tick_size=Decimal("0.01"),
+            tick_value=Decimal(1),
+            point_size=Decimal("0.01"),
+            digits=2,
+            min_lot=Decimal("0.01"),
+            max_lot=Decimal(100),
+            lot_step=Decimal("0.01"),
+            trade_mode=4,
+        )
+        broker, symbol = service.ensure_broker_and_symbol(account, spec)
+
+        candles = [
+            {
+                "open_time_utc": datetime(2026, 1, 5, 10, 0),
+                "open": Decimal("2600.10"),
+                "high": Decimal("2604.50"),
+                "low": Decimal("2599.00"),
+                "close": Decimal("2603.20"),
+                "tick_volume": 150,
+                "spread_points": 18,
+                "real_volume": 0,
+            },
+            {
+                "open_time_utc": datetime(2026, 1, 5, 10, 15),
+                "open": Decimal("2603.20"),
+                "high": Decimal("2606.00"),
+                "low": Decimal("2602.00"),
+                "close": Decimal("2605.10"),
+                "tick_volume": 180,
+                "spread_points": 16,
+                "real_volume": 0,
+            },
+        ]
+
+        job1 = service.ingest_candles(
+            broker_id=broker.BrokerID,
+            symbol_id=symbol.SymbolID,
+            symbol_name=symbol.SymbolName,
+            timeframe="M15",
+            start_utc=datetime(2026, 1, 5, 10, 0),
+            end_utc=datetime(2026, 1, 5, 10, 30),
+            raw_candles=candles,
+        )
+        assert job1.Status == "COMPLETED"
+        assert job1.RowsFetched == 2
+        assert job1.RowsInserted == 2
+
+        # Re-ingest same range: must be idempotent (0 inserted)
+        job2 = service.ingest_candles(
+            broker_id=broker.BrokerID,
+            symbol_id=symbol.SymbolID,
+            symbol_name=symbol.SymbolName,
+            timeframe="M15",
+            start_utc=datetime(2026, 1, 5, 10, 0),
+            end_utc=datetime(2026, 1, 5, 10, 30),
+            raw_candles=candles,
+        )
+        assert job2.Status == "COMPLETED"
+        assert job2.RowsFetched == 2
+        assert job2.RowsInserted == 0
+    finally:
+        db.close()
+        transaction.rollback()
+        connection.close()
