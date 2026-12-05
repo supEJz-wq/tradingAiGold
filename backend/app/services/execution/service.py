@@ -1,5 +1,4 @@
 import json
-import sys
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
@@ -7,7 +6,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import ROOT_DIR, get_settings
+from ai.features.indicators import add_technical_indicators
+from app.core.config import get_settings
 from app.models.ai import AIModel
 from app.models.demo_trading import DemoTrade
 from app.models.market_data import TradingSymbol
@@ -16,18 +16,14 @@ from app.models.signals import TradingSignal
 from app.models.system import AppSetting, SystemLog
 from app.services.analysis.service import AnalysisService
 from app.services.risk.service import KEY_AUTO_TRADING, RiskService
-
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
-
-from ai.features.indicators import add_technical_indicators  # noqa: E402
-from trading.execution.models import OrderExecutionRequest  # noqa: E402
-from trading.execution.mt5_demo_adapter import (  # noqa: E402
+from trading.execution.models import OrderExecutionRequest
+from trading.execution.mt5_demo_adapter import (
     DemoAccountRequiredError,
+    DemoExecutionAdapterProtocol,
     MT5DemoExecutionAdapter,
     MT5DisconnectedError,
 )
-from trading.risk.models import AccountRiskState, MarketRiskState, TradeProposal  # noqa: E402
+from trading.risk.models import AccountRiskState, MarketRiskState, TradeProposal
 
 KEY_PEAK_EQUITY = "demo.peak_equity"
 KEY_DAILY_EQUITY = "demo.daily_starting_equity"
@@ -47,11 +43,11 @@ class DemoExecutionService:
     def __init__(
         self,
         db: Session,
-        adapter: MT5DemoExecutionAdapter | None = None,
+        adapter: DemoExecutionAdapterProtocol | None = None,
     ) -> None:
         self.db = db
         settings = get_settings()
-        self.adapter = adapter or MT5DemoExecutionAdapter(
+        self.adapter: DemoExecutionAdapterProtocol = adapter or MT5DemoExecutionAdapter(
             terminal_path=settings.mt5_terminal_path
         )
         self.risk_service = RiskService(db=db)

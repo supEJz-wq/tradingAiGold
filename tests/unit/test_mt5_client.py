@@ -3,6 +3,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
+
 from app.services.mt5.client import (
     DemoAccountRequiredError,
     MT5Client,

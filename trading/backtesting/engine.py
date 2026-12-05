@@ -1,5 +1,6 @@
 import math
 from dataclasses import asdict
+from datetime import datetime
 from typing import Any
 
 import numpy as np
@@ -49,7 +50,12 @@ class BacktestEngine:
         signals = strategy.generate_signals(ordered)
         n = len(ordered)
 
-        times = [pd.Timestamp(t).to_pydatetime() for t in ordered["open_time_utc"]]
+        times: list[datetime] = []
+        for t in ordered["open_time_utc"]:
+            dt = pd.Timestamp(t).to_pydatetime()
+            if not isinstance(dt, datetime):
+                raise ValueError("Invalid open_time_utc timestamp in backtest DataFrame.")
+            times.append(dt)
         opens = ordered["open"].to_numpy(dtype=float)
         highs = ordered["high"].to_numpy(dtype=float)
         lows = ordered["low"].to_numpy(dtype=float)

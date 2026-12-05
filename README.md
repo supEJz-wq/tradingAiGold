@@ -1,8 +1,8 @@
-# GoldAI v1.3
+# GoldAI v1.4
 
 Personal AI-powered XAU/USD trading and market analysis platform for Windows localhost.
 
-> **Current Status:** Phase 9 — MT5 Demo Auto Trading (Implemented, awaiting Phase 9 QA approval).  
+> **Current Status:** Phase 10 complete — v1.4.0 personal release (all phases approved).  
 > **Execution Environment:** Demo Account Only (Live-account trading is permanently disabled).
 
 ## Implemented Project Structure
@@ -14,7 +14,8 @@ Personal AI-powered XAU/USD trading and market analysis platform for Windows loc
 - `migrations/` — Alembic migrations targeting `GoldAI_DB` (`0001` through `0008`)
 - `tests/` — Pytest unit, data-quality, leakage, model, backtesting, and `GoldAI_DB` integration tests
 - `storage/logs/` — Rotating application logs (`goldai.log`)
-- `docs/` — Technical, database, API, QA, and progress documentation
+- `scripts/` — Personal-release launcher (`run_local.ps1`)
+- `docs/` — Technical, database, API, QA, release, and progress documentation
 
 ## Local Setup (Windows)
 
@@ -45,11 +46,23 @@ npm run dev
 
 Open `http://localhost:5173` in your browser.
 
-## Phase 1 Verification Commands
+## Personal Release (Phase 10)
+
+Build the frontend once and run the UI + API from a single process:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\run_local.ps1
+```
+
+Open `http://127.0.0.1:8000` in your browser. See `docs/RELEASE.md` for the full
+release, backup, rollback, and verification runbook.
+
+## Verification Commands
 
 ```powershell
 .\.venv\Scripts\pytest.exe -c backend\pyproject.toml tests -v
-.\.venv\Scripts\ruff.exe check backend tests migrations
-Set-Location frontend; npm run lint; npm run build
+.\.venv\Scripts\ruff.exe check backend tests migrations ai trading
+.\.venv\Scripts\pyright.exe
+Set-Location frontend; npm run lint; npm test; npm run build
 ```
 

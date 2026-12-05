@@ -54,8 +54,11 @@ def test_chronological_split_enforces_embargo_gap():
     assert splits.train_df["open_time_utc"].max() < splits.val_df["open_time_utc"].min()
     assert splits.val_df["open_time_utc"].max() < splits.test_df["open_time_utc"].min()
     # Verify exact row index embargo gap (>= 12 bars)
-    assert splits.val_df.index.min() - splits.train_df.index.max() > 12
-    assert splits.test_df.index.min() - splits.val_df.index.max() > 12
+    train_idx = splits.train_df.index.to_numpy(dtype=int)
+    val_idx = splits.val_df.index.to_numpy(dtype=int)
+    test_idx = splits.test_df.index.to_numpy(dtype=int)
+    assert int(val_idx.min()) - int(train_idx.max()) > 12
+    assert int(test_idx.min()) - int(val_idx.max()) > 12
 
 
 def test_all_three_models_and_scopes_train_and_evaluate():

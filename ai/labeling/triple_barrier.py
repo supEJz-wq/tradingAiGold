@@ -56,7 +56,7 @@ def label_triple_barrier(
     out = df.copy().reset_index(drop=True)
     n = len(out)
     if n <= horizon_bars:
-        return pd.DataFrame(columns=list(out.columns) + ["label", "long_r", "short_r"])
+        return pd.DataFrame(columns=pd.Index([*out.columns, "label", "long_r", "short_r"]))
 
     closes = out["close"].to_numpy(dtype=float)
     highs = out["high"].to_numpy(dtype=float)
@@ -118,5 +118,5 @@ def label_triple_barrier(
     out["label"] = labels
     out["long_r"] = long_r
     out["short_r"] = short_r
-    return out[out["label"] >= 0].reset_index(drop=True)
+    return pd.DataFrame(out.loc[out["label"] >= 0]).reset_index(drop=True)
 

@@ -4,3 +4,5 @@ line-length = 100
 [lint]
 select = ["E", "F", "I", "W"]
 
+[lint.isort]
+known-first-party = ["ai", "app", "trading"]

@@ -1,5 +1,4 @@
 import json
-import sys
 from dataclasses import asdict
 from datetime import datetime
 from decimal import Decimal
@@ -9,29 +8,24 @@ import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import ROOT_DIR
+from ai.features.pipeline import build_multi_timeframe_features
+from ai.registry.artifact_store import load_model_bundle
 from app.models.ai import AIModel
 from app.models.backtesting import BacktestRun, BacktestTrade
 from app.models.market_data import TradingSymbol
 from app.schemas.backtesting import BacktestRunRequest, CostSensitivityRequest
 from app.services.analysis.service import TIMEFRAMES, AnalysisService
-
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
-
-from ai.features.pipeline import build_multi_timeframe_features  # noqa: E402
-from ai.registry.artifact_store import load_model_bundle  # noqa: E402
-from trading.backtesting.engine import BacktestEngine  # noqa: E402
-from trading.backtesting.models import (  # noqa: E402
+from trading.backtesting.engine import BacktestEngine
+from trading.backtesting.models import (
     BacktestConfig,
     BacktestReport,
     SymbolContractSpec,
 )
-from trading.backtesting.sensitivity import (  # noqa: E402
+from trading.backtesting.sensitivity import (
     compare_backtest_runs,
     run_cost_sensitivity,
 )
-from trading.strategies.base import (  # noqa: E402
+from trading.strategies.base import (
     ModelBundleStrategy,
     RuleBasedStrategy,
     Strategy,
@@ -77,9 +71,9 @@ class BacktestService:
             raise ValueError(f"No M15 candles available for symbol_id={symbol_id}.")
 
         if start_utc is not None:
-            mtf_df = mtf_df[mtf_df["open_time_utc"] >= start_utc]
+            mtf_df = pd.DataFrame(mtf_df.loc[mtf_df["open_time_utc"] >= start_utc])
         if end_utc is not None:
-            mtf_df = mtf_df[mtf_df["open_time_utc"] <= end_utc]
+            mtf_df = pd.DataFrame(mtf_df.loc[mtf_df["open_time_utc"] <= end_utc])
         mtf_df = mtf_df.reset_index(drop=True)
         if mtf_df.empty:
             raise ValueError("No candles remain in the requested backtest date window.")

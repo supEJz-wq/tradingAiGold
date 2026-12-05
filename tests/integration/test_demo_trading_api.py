@@ -3,18 +3,21 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 import numpy as np
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
 from app.api.demo_trading import get_demo_adapter
 from app.database.session import engine, get_db
 from app.main import app
 from app.models.signals import TradingSignal
 from app.models.system import SystemLog
+from app.services.execution.service import DemoExecutionService
 from app.services.market_data.ingestion import MarketDataIngestionService
 from app.services.mt5.client import AccountSummary, SymbolSpec
+from app.services.risk.service import RiskService
+from app.services.signals.monitor import SignalMonitor
 from app.services.training.service import TrainingService
-from fastapi.testclient import TestClient
-from sqlalchemy import select
-from sqlalchemy.orm import Session
-
 from trading.execution.models import (
     ClosedDealSummary,
     DemoAccountSnapshot,
@@ -22,20 +25,36 @@ from trading.execution.models import (
     OpenPosition,
     OrderExecutionResult,
 )
-from trading.execution.mt5_demo_adapter import MT5DisconnectedError
+from trading.execution.mt5_demo_adapter import (
+    DemoAccountRequiredError,
+    MT5DisconnectedError,
+)
 
 
 class _FakeDemoAdapter:
-    def __init__(self, eval_now: datetime, disconnected: bool = False) -> None:
+    def __init__(
+        self,
+        eval_now: datetime,
+        disconnected: bool = False,
+        live_account: bool = False,
+    ) -> None:
         self.eval_now = eval_now
         self.disconnected = disconnected
+        self.live_account = live_account
         self.submitted_orders = []
         self.positions = []
         self.closed_deals = {}
 
-    def get_demo_account_snapshot(self) -> DemoAccountSnapshot:
+    def _check_session(self) -> None:
+        if self.live_account:
+            raise DemoAccountRequiredError(
+                "LIVE ACCOUNT BLOCKED: non-demo MT5 account detected."
+            )
         if self.disconnected:
             raise MT5DisconnectedError("Simulated MT5 disconnect")
+
+    def get_demo_account_snapshot(self) -> DemoAccountSnapshot:
+        self._check_session()
         return DemoAccountSnapshot(
             connected=True,
             is_demo=True,
@@ -49,8 +68,7 @@ class _FakeDemoAdapter:
         )
 
     def get_live_quote(self, symbol_name: str) -> LiveQuote:
-        if self.disconnected:
-            raise MT5DisconnectedError("Simulated MT5 disconnect")
+        self._check_session()
         return LiveQuote(
             symbol_name=symbol_name,
             bid=2600.00,
@@ -60,8 +78,7 @@ class _FakeDemoAdapter:
         )
 
     def get_open_positions(self, symbol_name: str | None = None) -> list[OpenPosition]:
-        if self.disconnected:
-            raise MT5DisconnectedError("Simulated MT5 disconnect")
+        self._check_session()
         return list(self.positions)
 
     def get_closed_deal_for_position(
@@ -353,6 +370,132 @@ def test_p9_tc04_to_tc07_demo_trading_execution_reconcile_close_and_recovery(tmp
         rep = client.get("/api/v1/demo-trading/report")
         assert rep.status_code == 200
         assert rep.json()["failed_execution_count"] >= 1
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+        transaction.rollback()
+        connection.close()
+        shutil.rmtree(tmp_path, ignore_errors=True)
+
+
+def test_p9_tc09_and_tc10_monitor_auto_execution_and_live_account_auto_halt(tmp_path):
+    connection = engine.connect()
+    transaction = connection.begin()
+    db = Session(bind=connection, join_transaction_mode="create_savepoint")
+    start = datetime(2026, 2, 1, 0, 0)
+    # 320 M15 bars -> last bar opens at start + 319*15m, closes at start + 320*15m (Wed 08:00 UTC)
+    fresh_now = start + timedelta(minutes=15 * 320 + 2)
+    fake_adapter = _FakeDemoAdapter(eval_now=fresh_now)
+
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_demo_adapter] = lambda: fake_adapter
+    client = TestClient(app)
+
+    try:
+        ingestion = MarketDataIngestionService(db=db)
+        account = AccountSummary(
+            login=900001,
+            company="FakeBroker",
+            server="FakeBroker-Demo",
+            trade_mode=0,
+            is_demo=True,
+        )
+        spec = SymbolSpec(
+            symbol_name="XAUUSD",
+            contract_size=Decimal(100),
+            tick_size=Decimal("0.01"),
+            tick_value=Decimal(1),
+            point_size=Decimal("0.01"),
+            digits=2,
+            min_lot=Decimal("0.01"),
+            max_lot=Decimal(100),
+            lot_step=Decimal("0.01"),
+            trade_mode=4,
+        )
+        broker, symbol = ingestion.ensure_broker_and_symbol(account, spec)
+
+        _seed_candles(
+            ingestion, broker.BrokerID, symbol.SymbolID, "M15", start, timedelta(minutes=15), 320
+        )
+        _seed_candles(
+            ingestion, broker.BrokerID, symbol.SymbolID, "H1", start, timedelta(hours=1), 90
+        )
+        _seed_candles(
+            ingestion, broker.BrokerID, symbol.SymbolID, "H4", start, timedelta(hours=4), 60
+        )
+        _seed_candles(
+            ingestion, broker.BrokerID, symbol.SymbolID, "D1", start, timedelta(days=1), 60
+        )
+
+        _, model1 = TrainingService(db=db, storage_root=tmp_path).run_training_sync(
+            symbol_id=symbol.SymbolID,
+            model_type="logistic_regression",
+            feature_scope="MTF",
+            horizon_bars=8,
+        )
+        assert client.post(f"/api/v1/models/{model1.ModelID}/approve").status_code == 200
+
+        monitor = SignalMonitor()
+        monitor._symbol_id = symbol.SymbolID
+        monitor._buy_threshold = 0.01
+        monitor._sell_threshold = 0.01
+
+        # P9-TC-09 (Part 1): Auto-trading OFF by default -> signal-only, zero orders
+        res_off = monitor.run_cycle(db=db, adapter=fake_adapter, now_utc=fresh_now)
+        assert res_off["signal_created"] is True
+        assert res_off["auto_trade_id"] is None
+        assert len(fake_adapter.submitted_orders) == 0
+
+        # P9-TC-09 (Part 2): Enable auto-trading manually -> new M15 bar executes through RiskEngine
+        DemoExecutionService(db=db, adapter=fake_adapter).set_auto_trading(
+            enabled=True, confirm_demo_only=True
+        )
+        next_bar_open = start + timedelta(minutes=15 * 320)
+        next_now = next_bar_open + timedelta(minutes=17)
+        fake_adapter.eval_now = next_now
+        _seed_candles(
+            ingestion,
+            broker.BrokerID,
+            symbol.SymbolID,
+            "M15",
+            next_bar_open,
+            timedelta(minutes=15),
+            1,
+        )
+
+        res_on = monitor.run_cycle(db=db, adapter=fake_adapter, now_utc=next_now)
+        assert res_on["signal_created"] is True
+        assert res_on["auto_trade_id"] is not None
+        assert len(fake_adapter.submitted_orders) == 1
+        assert monitor.status()["auto_executions_attempted"] == 1
+
+        # Repeating run_cycle on the same candle must not duplicate order
+        res_repeat = monitor.run_cycle(db=db, adapter=fake_adapter, now_utc=next_now)
+        assert res_repeat["signal_created"] is False
+        assert res_repeat["auto_trade_id"] is None
+        assert len(fake_adapter.submitted_orders) == 1
+
+        # P9-TC-10: Non-demo account during auto-trading cycle auto-triggers Emergency Stop
+        fake_adapter.live_account = True
+        live_bar_open = start + timedelta(minutes=15 * 321)
+        live_now = live_bar_open + timedelta(minutes=17)
+        fake_adapter.eval_now = live_now
+        _seed_candles(
+            ingestion,
+            broker.BrokerID,
+            symbol.SymbolID,
+            "M15",
+            live_bar_open,
+            timedelta(minutes=15),
+            1,
+        )
+        res_live = monitor.run_cycle(db=db, adapter=fake_adapter, now_utc=live_now)
+        assert res_live["auto_trade_id"] is None
+        assert len(fake_adapter.submitted_orders) == 1
+
+        stop_after = RiskService(db=db).get_emergency_stop_status()
+        assert stop_after["active"] is True
+        assert stop_after["auto_trading_enabled"] is False
     finally:
         app.dependency_overrides.clear()
         db.close()

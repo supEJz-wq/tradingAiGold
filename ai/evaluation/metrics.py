@@ -15,17 +15,27 @@ def evaluate_predictions(
 ) -> dict[str, Any]:
     """Compute classification, probability calibration, and trading proxy metrics."""
     labels = [LABEL_HOLD, LABEL_BUY, LABEL_SELL]
+    precision_fn: Any = precision_score
+    recall_fn: Any = recall_score
+    f1_fn: Any = f1_score
+
     precision_macro = float(
-        precision_score(y_true, y_pred, labels=labels, average="macro", zero_division=0)
+        precision_fn(y_true, y_pred, labels=labels, average="macro", zero_division=0)
     )
     recall_macro = float(
-        recall_score(y_true, y_pred, labels=labels, average="macro", zero_division=0)
+        recall_fn(y_true, y_pred, labels=labels, average="macro", zero_division=0)
     )
-    f1_macro = float(f1_score(y_true, y_pred, labels=labels, average="macro", zero_division=0))
+    f1_macro = float(f1_fn(y_true, y_pred, labels=labels, average="macro", zero_division=0))
 
     per_class: dict[str, dict[str, float]] = {}
-    p_per = precision_score(y_true, y_pred, labels=labels, average=None, zero_division=0)
-    r_per = recall_score(y_true, y_pred, labels=labels, average=None, zero_division=0)
+    p_per = np.asarray(
+        precision_fn(y_true, y_pred, labels=labels, average=None, zero_division=0),
+        dtype=float,
+    )
+    r_per = np.asarray(
+        recall_fn(y_true, y_pred, labels=labels, average=None, zero_division=0),
+        dtype=float,
+    )
     for idx, name in enumerate(("HOLD", "BUY", "SELL")):
         per_class[name] = {
             "precision": round(float(p_per[idx]), 4),

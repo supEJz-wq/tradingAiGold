@@ -101,7 +101,7 @@ const DEFAULT_RUN = {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  api.getApiHealth.mockResolvedValue({ status: 'ok', app_name: 'GoldAI', version: '1.3.0' })
+  api.getApiHealth.mockResolvedValue({ status: 'ok', app_name: 'GoldAI', version: '1.4.0' })
   api.getDatabaseHealth.mockResolvedValue({
     status: 'ok',
     database: 'connected',
@@ -256,6 +256,11 @@ beforeEach(() => {
     },
   ])
   api.closeDemoPosition.mockResolvedValue({ closed: true, position_ticket: 7001 })
+  api.executeDemoSignal.mockResolvedValue({
+    demo_trade_id: 1,
+    execution_status: 'OPEN',
+    mt5_position_ticket: 7001,
+  })
   api.reconcileDemoPositions.mockResolvedValue({
     checked_trades: 1,
     reconciled_open: 1,
@@ -352,6 +357,9 @@ describe('GoldAI Phase 7 Dashboard', () => {
         expect.objectContaining({ confirmClose: true }),
       ),
     )
+
+    fireEvent.click(screen.getByRole('button', { name: /Execute Latest Eligible Signal \(Demo\)/i }))
+    await waitFor(() => expect(api.executeDemoSignal).toHaveBeenCalledWith({ signal_id: 10 }))
 
     const reasonInput = screen.getByPlaceholderText(/Unusual spread spike/i)
     fireEvent.change(reasonInput, { target: { value: 'Operator halt' } })

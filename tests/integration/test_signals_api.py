@@ -3,15 +3,17 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 import numpy as np
+from fastapi.testclient import TestClient
+from sqlalchemy import select, true
+from sqlalchemy.orm import Session
+
 from app.database.session import engine, get_db
 from app.main import app
+from app.models.ai import AIModel
 from app.models.system import SystemLog
 from app.services.market_data.ingestion import MarketDataIngestionService
 from app.services.mt5.client import AccountSummary, SymbolSpec
 from app.services.training.service import TrainingService
-from fastapi.testclient import TestClient
-from sqlalchemy import select
-from sqlalchemy.orm import Session
 
 
 def _seed_candles(
@@ -83,6 +85,13 @@ def test_p8_tc02_to_tc05_signals_engine_end_to_end_on_goldai_db(tmp_path):
             trade_mode=4,
         )
         broker, symbol = ingestion.ensure_broker_and_symbol(account, spec)
+
+        # Isolate from any model already active in the shared GoldAI_DB.
+        for active_model in db.scalars(
+            select(AIModel).where(AIModel.IsActive == true())
+        ).all():
+            active_model.IsActive = False
+        db.flush()
 
         # Wednesday open-market window ending 2026-02-04 ~07:45 UTC
         start = datetime(2026, 2, 1, 0, 0)

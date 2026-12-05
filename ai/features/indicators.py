@@ -55,7 +55,9 @@ def add_technical_indicators(df: pd.DataFrame) -> pd.DataFrame:
     # Rolling volatility & volatility ratio
     returns = close.pct_change()
     out["rolling_vol_20"] = returns.rolling(window=20, min_periods=20).std()
-    atr_ma_50 = out["atr_14"].rolling(window=50, min_periods=20).mean()
+    atr_ma_50 = pd.Series(
+        out["atr_14"].rolling(window=50, min_periods=20).mean(), index=out.index
+    )
     out["volatility_ratio"] = out["atr_14"] / atr_ma_50.replace(0.0, np.nan)
 
     # Candlestick ratios

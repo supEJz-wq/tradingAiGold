@@ -71,12 +71,16 @@ class SignalPredictor:
             final_signal = "HOLD"
 
         row0 = latest_row.iloc[0]
-        candle_open = pd.Timestamp(row0["open_time_utc"]).to_pydatetime()
-        decision_time = (
-            pd.Timestamp(row0["decision_time_utc"]).to_pydatetime()
-            if "decision_time_utc" in row0
-            else candle_open
-        )
+        raw_open = pd.Timestamp(row0["open_time_utc"]).to_pydatetime()
+        if not isinstance(raw_open, datetime):
+            raise ValueError("Invalid open_time_utc timestamp on latest feature row.")
+        candle_open = raw_open
+
+        if "decision_time_utc" in row0:
+            raw_decision = pd.Timestamp(row0["decision_time_utc"]).to_pydatetime()
+            decision_time = raw_decision if isinstance(raw_decision, datetime) else candle_open
+        else:
+            decision_time = candle_open
         spread_pts = int(row0["spread_points"]) if "spread_points" in row0 else 0
 
         return PredictionResult(

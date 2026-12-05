@@ -1,11 +1,9 @@
 import json
-import sys
 from dataclasses import asdict
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
-from app.core.config import ROOT_DIR
 from app.database.session import get_db
 from app.schemas.risk import (
     EmergencyStopRequest,
@@ -18,11 +16,7 @@ from app.schemas.risk import (
     TradeValidationResponse,
 )
 from app.services.risk.service import RiskService
-
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
-
-from trading.risk.models import (  # noqa: E402
+from trading.risk.models import (
     AccountRiskState,
     MarketRiskState,
     RiskConfig,

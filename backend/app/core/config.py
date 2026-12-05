@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = Field(default="GoldAI")
-    app_version: str = Field(default="1.3.0")
+    app_version: str = Field(default="1.4.0")
     app_env: str = Field(default="development")
     log_level: str = Field(default="INFO")
     api_host: str = Field(default="127.0.0.1")

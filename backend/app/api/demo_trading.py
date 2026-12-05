@@ -1,9 +1,7 @@
-import sys
-
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
-from app.core.config import ROOT_DIR, get_settings
+from app.core.config import get_settings
 from app.database.session import get_db
 from app.models.demo_trading import DemoTrade
 from app.schemas.demo_trading import (
@@ -18,11 +16,7 @@ from app.schemas.demo_trading import (
     ReconcileResponse,
 )
 from app.services.execution.service import DemoExecutionService
-
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
-
-from trading.execution.mt5_demo_adapter import (  # noqa: E402
+from trading.execution.mt5_demo_adapter import (
     DemoAccountRequiredError,
     MT5DemoExecutionAdapter,
     MT5DisconnectedError,

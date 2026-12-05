@@ -3,13 +3,14 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 import numpy as np
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
 from app.database.session import engine, get_db
 from app.main import app
 from app.services.market_data.ingestion import MarketDataIngestionService
 from app.services.mt5.client import AccountSummary, SymbolSpec
 from app.services.training.service import TrainingService
-from fastapi.testclient import TestClient
-from sqlalchemy.orm import Session
 
 
 def _seed_candles(

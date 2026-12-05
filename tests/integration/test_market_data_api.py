@@ -1,12 +1,13 @@
 from datetime import datetime
 from decimal import Decimal
 
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
 from app.database.session import engine
 from app.main import app
 from app.services.market_data.ingestion import MarketDataIngestionService
 from app.services.mt5.client import AccountSummary, SymbolSpec
-from fastapi.testclient import TestClient
-from sqlalchemy.orm import Session
 
 client = TestClient(app)
 

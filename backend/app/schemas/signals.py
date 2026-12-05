@@ -69,4 +69,6 @@ class MonitorStatusResponse(BaseModel):
     last_run_utc: datetime | None = None
     last_error: str | None = None
     cycles_completed: int
+    auto_executions_attempted: int = 0
+    last_auto_trade_id: int | None = None
 

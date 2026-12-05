@@ -1,16 +1,22 @@
+from importlib import import_module
 from logging.config import fileConfig
 
-import app.models.ai  # noqa: F401  # Register Phase 3 & 4 models
-import app.models.backtesting  # noqa: F401  # Register Phase 5 models
-import app.models.demo_trading  # noqa: F401  # Register Phase 9 models
-import app.models.market_data  # noqa: F401  # Register Phase 2 models
-import app.models.risk  # noqa: F401  # Register Phase 6 models
-import app.models.signals  # noqa: F401  # Register Phase 8 models
-import app.models.system  # noqa: F401  # Register Phase 1 models
 from alembic import context
+from sqlalchemy import engine_from_config, pool
+
 from app.core.config import get_settings
 from app.database.base import Base
-from sqlalchemy import engine_from_config, pool
+
+for _model_module in (
+    "app.models.ai",
+    "app.models.backtesting",
+    "app.models.demo_trading",
+    "app.models.market_data",
+    "app.models.risk",
+    "app.models.signals",
+    "app.models.system",
+):
+    import_module(_model_module)
 
 config = context.config
 

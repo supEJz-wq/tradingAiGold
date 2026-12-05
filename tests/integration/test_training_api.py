@@ -3,13 +3,17 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
 from app.database.session import engine, get_db
 from app.main import app
+from app.models.ai import TrainingSession
 from app.services.market_data.ingestion import MarketDataIngestionService
 from app.services.mt5.client import AccountSummary, SymbolSpec
 from app.services.training.service import TrainingService
-from fastapi.testclient import TestClient
-from sqlalchemy.orm import Session
 
 
 def _seed_candles(
@@ -106,6 +110,7 @@ def test_training_service_does_not_auto_activate_and_manual_approval_works(tmp_p
 
         # Must NOT be auto-activated
         assert session_row.Status == "COMPLETED"
+        assert session_row.CompletedAtUTC is not None
         assert model_row.ApprovalStatus == "PENDING_REVIEW"
         assert model_row.IsActive is False
 
@@ -121,6 +126,57 @@ def test_training_service_does_not_auto_activate_and_manual_approval_works(tmp_p
         assert client.get("/api/v1/models").status_code == 200
     finally:
         app.dependency_overrides.clear()
+        db.close()
+        transaction.rollback()
+        connection.close()
+        shutil.rmtree(tmp_path, ignore_errors=True)
+
+
+def test_training_session_is_marked_failed_with_error_message(tmp_path):
+    connection = engine.connect()
+    transaction = connection.begin()
+    db = Session(bind=connection, join_transaction_mode="create_savepoint")
+
+    try:
+        ingestion = MarketDataIngestionService(db=db)
+        account = AccountSummary(
+            login=888888,
+            company="Training Failure Broker",
+            server="Train-Demo",
+            trade_mode=0,
+            is_demo=True,
+        )
+        spec = SymbolSpec(
+            symbol_name="XAUUSD",
+            contract_size=Decimal(100),
+            tick_size=Decimal("0.01"),
+            tick_value=Decimal(1),
+            point_size=Decimal("0.01"),
+            digits=2,
+            min_lot=Decimal("0.01"),
+            max_lot=Decimal(100),
+            lot_step=Decimal("0.01"),
+            trade_mode=4,
+        )
+        _, symbol = ingestion.ensure_broker_and_symbol(account, spec)
+
+        with pytest.raises(ValueError, match="No M15 candles available"):
+            TrainingService(db=db, storage_root=tmp_path).run_training_sync(
+                symbol_id=symbol.SymbolID,
+                model_type="logistic_regression",
+                feature_scope="MTF",
+                horizon_bars=8,
+            )
+
+        row = db.scalars(
+            select(TrainingSession).order_by(TrainingSession.SessionID.desc())
+        ).first()
+        assert row is not None
+        assert row.Status == "FAILED"
+        assert row.ErrorMessage is not None
+        assert "No M15 candles available" in row.ErrorMessage
+        assert row.CompletedAtUTC is not None
+    finally:
         db.close()
         transaction.rollback()
         connection.close()

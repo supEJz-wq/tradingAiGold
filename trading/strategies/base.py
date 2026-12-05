@@ -14,6 +14,7 @@ class Strategy(Protocol):
 
     def generate_signals(self, feature_df: pd.DataFrame) -> np.ndarray:
         """Generate one signal per row of feature_df without using future rows."""
+        ...
 
 
 class RuleBasedStrategy:

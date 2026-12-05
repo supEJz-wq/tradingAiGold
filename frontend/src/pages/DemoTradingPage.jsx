@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useOutletContext } from 'react-router-dom'
-import { OctagonAlert, Power, RefreshCw, RotateCcw, XCircle } from 'lucide-react'
+import { OctagonAlert, Play, Power, RefreshCw, RotateCcw, XCircle } from 'lucide-react'
 import MetricCard from '../components/MetricCard'
 import { EmptyState, ErrorBanner, LoadingState } from '../components/StatePanels'
 import StatusBadge from '../components/StatusBadge'
 import {
   closeDemoPosition,
+  executeDemoSignal,
   getDemoOpenPositions,
   getDemoPerformanceReport,
   getDemoTrades,
   getDemoTradingStatus,
   getEmergencyStop,
+  getLatestSignal,
   getRiskEvents,
   reconcileDemoPositions,
   resetEmergencyStop,
@@ -32,6 +34,7 @@ export default function DemoTradingPage() {
   const [trades, setTrades] = useState([])
   const [report, setReport] = useState(null)
   const [events, setEvents] = useState([])
+  const [latestSignal, setLatestSignal] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [notice, setNotice] = useState(null)
@@ -46,13 +49,14 @@ export default function DemoTradingPage() {
     setLoading(true)
     setError(null)
     try {
-      const [st, dStatus, posList, tradeList, rep, ev] = await Promise.all([
+      const [st, dStatus, posList, tradeList, rep, ev, latestSig] = await Promise.all([
         getEmergencyStop(),
         getDemoTradingStatus(),
         getDemoOpenPositions(),
         getDemoTrades(100),
         getDemoPerformanceReport(),
         getRiskEvents({ limit: 50 }),
+        getLatestSignal().catch(() => null),
       ])
       setStopState(st)
       setDemoStatus(dStatus)
@@ -60,6 +64,7 @@ export default function DemoTradingPage() {
       setTrades(tradeList)
       setReport(rep)
       setEvents(ev)
+      setLatestSignal(latestSig)
     } catch (err) {
       setError(err.message)
     } finally {
@@ -163,6 +168,25 @@ export default function DemoTradingPage() {
         reason: 'Manual operator close from Demo Trading console',
       })
       setNotice(`Closed demo position #${ticket}.`)
+      await loadData()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleExecuteLatestSignal = async () => {
+    if (!latestSignal?.signal_id) return
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const trade = await executeDemoSignal({ signal_id: latestSignal.signal_id })
+      setNotice(
+        `Demo execution for signal #${latestSignal.signal_id}: ${trade.execution_status}` +
+        (trade.mt5_position_ticket ? ` (position #${trade.mt5_position_ticket})` : ''),
+      )
       await loadData()
     } catch (err) {
       setError(err.message)
@@ -351,11 +375,10 @@ export default function DemoTradingPage() {
               type="button"
               disabled={busy || (!autoEnabled && isStopActive)}
               onClick={handleToggleAutoTrading}
-              className={`inline-flex items-center gap-1.5 rounded border px-3.5 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50 ${
-                autoEnabled
+              className={`inline-flex items-center gap-1.5 rounded border px-3.5 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50 ${autoEnabled
                   ? 'border-amber-600/60 bg-amber-950/50 text-amber-200 hover:bg-amber-900/60'
                   : 'border-emerald-700/70 bg-emerald-950/50 text-emerald-200 hover:bg-emerald-900/60'
-              }`}
+                }`}
             >
               <Power className="h-3.5 w-3.5" />
               {autoEnabled ? 'Disable Auto Demo Trading' : 'Enable Auto Demo Trading'}
@@ -370,7 +393,25 @@ export default function DemoTradingPage() {
               <RefreshCw className="h-3.5 w-3.5" />
               Reconcile MT5
             </button>
+
+            <button
+              type="button"
+              disabled={busy || isStopActive || !latestSignal?.risk_eligible}
+              onClick={handleExecuteLatestSignal}
+              className="inline-flex items-center gap-1.5 rounded border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-xs font-medium text-amber-200 hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Play className="h-3.5 w-3.5" />
+              Execute Latest Eligible Signal (Demo)
+            </button>
           </div>
+
+          {latestSignal && (
+            <div className="rounded border border-neutral-800 bg-neutral-950/70 px-3 py-2 text-[11px] text-neutral-400">
+              Latest signal: <span className="font-medium text-neutral-200">#{latestSignal.signal_id}</span> ·{' '}
+              <span className="font-semibold text-amber-300">{latestSignal.final_signal}</span> ·{' '}
+              {latestSignal.risk_eligible ? 'Risk Eligible' : latestSignal.eligibility_note || 'Ineligible'}
+            </div>
+          )}
         </div>
       </div>
 
@@ -414,9 +455,8 @@ export default function DemoTradingPage() {
                       {Number(p.sl ?? 0).toFixed(2)} / {Number(p.tp ?? 0).toFixed(2)}
                     </td>
                     <td
-                      className={`py-2 pr-3 font-medium ${
-                        Number(p.profit ?? 0) >= 0 ? 'text-emerald-400' : 'text-red-400'
-                      }`}
+                      className={`py-2 pr-3 font-medium ${Number(p.profit ?? 0) >= 0 ? 'text-emerald-400' : 'text-red-400'
+                        }`}
                     >
                       ${Number(p.profit ?? 0).toFixed(2)}
                     </td>

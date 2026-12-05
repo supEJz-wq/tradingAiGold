@@ -1,29 +1,23 @@
 import json
 import math
-import sys
 from datetime import datetime
 
 import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import ROOT_DIR
+from ai.features.pipeline import (
+    FEATURE_COLUMNS,
+    FEATURE_SET_VERSION,
+    build_multi_timeframe_features,
+    compute_timeframe_features,
+)
 from app.models.ai import FeatureSet
 from app.models.market_data import MarketCandle
 from app.schemas.analysis import (
     FeatureSnapshotResponse,
     MultiTimeframeSummaryResponse,
     TimeframeSummary,
-)
-
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
-
-from ai.features.pipeline import (  # noqa: E402
-    FEATURE_COLUMNS,
-    FEATURE_SET_VERSION,
-    build_multi_timeframe_features,
-    compute_timeframe_features,
 )
 
 TIMEFRAMES = ("M15", "H1", "H4", "D1")
@@ -115,11 +109,13 @@ class AnalysisService:
 
             feat = compute_timeframe_features(df)
             last = feat.iloc[-1]
+            raw_open_ts = pd.Timestamp(last["open_time_utc"]).to_pydatetime()
+            latest_open_utc = raw_open_ts if isinstance(raw_open_ts, datetime) else None
             summaries.append(
                 TimeframeSummary(
                     timeframe=tf,
                     candle_count=len(feat),
-                    latest_open_time_utc=pd.Timestamp(last["open_time_utc"]).to_pydatetime(),
+                    latest_open_time_utc=latest_open_utc,
                     latest_close=_clean_float(last["close"]),
                     ema_9=_clean_float(last["ema_9"]),
                     ema_21=_clean_float(last["ema_21"]),
@@ -162,19 +158,24 @@ class AnalysisService:
 
         tail = mtf_df.tail(limit).copy()
         records: list[dict] = []
-        for _, row in tail.iterrows():
+        for row_dict in tail.to_dict(orient="records"):
+            open_dt = pd.Timestamp(row_dict["open_time_utc"]).to_pydatetime()
+            decision_dt = pd.Timestamp(row_dict["decision_time_utc"]).to_pydatetime()
             item: dict = {
-                "open_time_utc": pd.Timestamp(row["open_time_utc"]).isoformat(),
-                "decision_time_utc": pd.Timestamp(row["decision_time_utc"]).isoformat(),
-                "close": _clean_float(row["close"]),
+                "open_time_utc": open_dt.isoformat() if isinstance(open_dt, datetime) else None,
+                "decision_time_utc": (
+                    decision_dt.isoformat() if isinstance(decision_dt, datetime) else None
+                ),
+                "close": _clean_float(row_dict["close"]),
             }
             for col in FEATURE_COLUMNS:
-                if col in row:
-                    val = row[col]
+                if col in row_dict:
+                    val = row_dict[col]
+                    is_missing = bool(pd.isna(val))
                     item[col] = (
                         None
-                        if pd.isna(val)
-                        else (int(val) if isinstance(val, (int,)) else _clean_float(val))
+                        if is_missing
+                        else (int(val) if isinstance(val, int) else _clean_float(val))
                     )
             records.append(item)
 

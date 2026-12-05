@@ -1,5 +1,4 @@
 import json
-import sys
 from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Any
@@ -7,15 +6,10 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import ROOT_DIR
 from app.models.risk import RiskEvent
 from app.models.system import AppSetting
-
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
-
-from trading.risk.engine import RiskEngine  # noqa: E402
-from trading.risk.models import (  # noqa: E402
+from trading.risk.engine import RiskEngine
+from trading.risk.models import (
     AccountRiskState,
     MarketRiskState,
     RiskConfig,

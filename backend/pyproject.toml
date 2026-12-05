@@ -5,7 +5,9 @@ line-length = 100
 [tool.ruff.lint]
 select = ["E", "F", "I", "W"]
 
+[tool.ruff.lint.isort]
+known-first-party = ["ai", "app", "trading"]
+
 [tool.pytest.ini_options]
 pythonpath = [".", ".."]
 testpaths = ["../tests"]
-

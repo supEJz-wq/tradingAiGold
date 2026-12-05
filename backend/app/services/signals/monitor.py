@@ -3,14 +3,23 @@ import threading
 from datetime import datetime, timezone
 from typing import Any
 
+from sqlalchemy.orm import Session
+
 from app.database.session import SessionLocal
+from app.services.execution.service import DemoExecutionService
+from app.services.risk.service import RiskService
 from app.services.signals.service import SignalEngineService
+from trading.execution.mt5_demo_adapter import (
+    DemoAccountRequiredError,
+    DemoExecutionAdapterProtocol,
+    MT5DisconnectedError,
+)
 
 logger = logging.getLogger(__name__)
 
 
 class SignalMonitor:
-    """Background polling loop for signal-only M15 inference (stopped by default)."""
+    """Background M15 polling loop (signal-only by default; demo auto-exec when enabled)."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -25,6 +34,8 @@ class SignalMonitor:
         self._last_run_utc: datetime | None = None
         self._last_error: str | None = None
         self._cycles_completed = 0
+        self._auto_executions_attempted = 0
+        self._last_auto_trade_id: int | None = None
 
     def start(
         self,
@@ -72,19 +83,82 @@ class SignalMonitor:
             "last_run_utc": self._last_run_utc,
             "last_error": self._last_error,
             "cycles_completed": self._cycles_completed,
+            "auto_executions_attempted": self._auto_executions_attempted,
+            "last_auto_trade_id": self._last_auto_trade_id,
+        }
+
+    def run_cycle(
+        self,
+        db: Session,
+        adapter: DemoExecutionAdapterProtocol | None = None,
+        now_utc: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Run one signal evaluation cycle and optional risk-gated demo auto-execution."""
+        if self._symbol_id is None:
+            return {"signal_created": False, "signal_id": None, "auto_trade_id": None}
+
+        created, signal_row = SignalEngineService(db=db).evaluate_latest(
+            symbol_id=self._symbol_id,
+            buy_threshold=self._buy_threshold,
+            sell_threshold=self._sell_threshold,
+            sync_from_mt5=self._sync_from_mt5,
+            now_utc=now_utc,
+        )
+
+        auto_trade_id: int | None = None
+        risk_service = RiskService(db=db)
+        stop_status = risk_service.get_emergency_stop_status()
+
+        if stop_status.get("auto_trading_enabled") and not stop_status.get("active"):
+            exec_service = DemoExecutionService(db=db, adapter=adapter)
+            try:
+                exec_service.reconcile_positions()
+            except DemoAccountRequiredError as exc:
+                risk_service.trigger_emergency_stop(
+                    "Auto-halted: non-demo MT5 account detected during reconciliation."
+                )
+                self._last_error = str(exc)
+                logger.critical("Auto-halted monitor due to non-demo account: %s", exc)
+                return {
+                    "signal_created": created,
+                    "signal_id": signal_row.SignalID,
+                    "auto_trade_id": None,
+                }
+            except MT5DisconnectedError as exc:
+                logger.warning("Skipping demo reconciliation while MT5 disconnected: %s", exc)
+
+            if created and signal_row.RiskEligible and signal_row.FinalSignal in ("BUY", "SELL"):
+                self._auto_executions_attempted += 1
+                try:
+                    trade = exec_service.execute_signal(
+                        signal_id=signal_row.SignalID,
+                        require_auto_enabled=True,
+                        now_utc=now_utc,
+                    )
+                    auto_trade_id = trade.DemoTradeID
+                    self._last_auto_trade_id = trade.DemoTradeID
+                except DemoAccountRequiredError as exc:
+                    risk_service.trigger_emergency_stop(
+                        "Auto-halted: non-demo MT5 account detected during demo execution."
+                    )
+                    self._last_error = str(exc)
+                    logger.critical("Auto-halted monitor on non-demo execution attempt: %s", exc)
+                except (ValueError, RuntimeError) as exc:
+                    logger.warning(
+                        "Auto-execution skipped for signal %s: %s", signal_row.SignalID, exc
+                    )
+
+        return {
+            "signal_created": created,
+            "signal_id": signal_row.SignalID,
+            "auto_trade_id": auto_trade_id,
         }
 
     def _run_loop(self) -> None:
         while not self._stop_event.is_set():
             db = SessionLocal()
             try:
-                if self._symbol_id is not None:
-                    SignalEngineService(db=db).evaluate_latest(
-                        symbol_id=self._symbol_id,
-                        buy_threshold=self._buy_threshold,
-                        sell_threshold=self._sell_threshold,
-                        sync_from_mt5=self._sync_from_mt5,
-                    )
+                self.run_cycle(db=db)
                 self._last_run_utc = datetime.now(timezone.utc).replace(tzinfo=None)
                 self._last_error = None
                 self._cycles_completed += 1

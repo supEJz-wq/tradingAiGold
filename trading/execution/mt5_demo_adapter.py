@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Protocol
 
 import MetaTrader5 as mt5
 
@@ -23,6 +23,24 @@ class DemoAccountRequiredError(DemoExecutionError):
 
 class MT5DisconnectedError(DemoExecutionError):
     """Raised when the MT5 desktop terminal is unreachable or not logged in."""
+
+
+class DemoExecutionAdapterProtocol(Protocol):
+    """Structural interface satisfied by MT5DemoExecutionAdapter and test doubles."""
+
+    def get_demo_account_snapshot(self) -> DemoAccountSnapshot: ...
+
+    def get_live_quote(self, symbol_name: str) -> LiveQuote: ...
+
+    def get_open_positions(self, symbol_name: str | None = None) -> list[OpenPosition]: ...
+
+    def get_closed_deal_for_position(
+        self, position_ticket: int, lookback_days: int = 14
+    ) -> ClosedDealSummary | None: ...
+
+    def submit_market_order(self, req: OrderExecutionRequest) -> OrderExecutionResult: ...
+
+    def close_position(self, position_ticket: int) -> OrderExecutionResult: ...
 
 
 class MT5DemoExecutionAdapter:

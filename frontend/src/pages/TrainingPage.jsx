@@ -56,6 +56,25 @@ export default function TrainingPage() {
     loadAll()
   }, [loadAll])
 
+  // Phase 10 follow-up: poll quietly so RUNNING sessions progress to
+  // COMPLETED / FAILED without a manual page refresh.
+  useEffect(() => {
+    const refreshLive = async () => {
+      try {
+        const [sessList, modelList] = await Promise.all([
+          getTrainingSessions(50),
+          getModels(50),
+        ])
+        setSessions(sessList)
+        setModels(modelList)
+      } catch {
+        // Keep the last known state if a background poll fails.
+      }
+    }
+    const timer = setInterval(refreshLive, 5000)
+    return () => clearInterval(timer)
+  }, [])
+
   const handleStartTraining = async (e) => {
     e.preventDefault()
     setSubmitting(true)
@@ -314,9 +333,25 @@ export default function TrainingPage() {
                         </td>
                         <td className="py-2 pr-3">
                           <StatusBadge
-                            variant={s.status === 'COMPLETED' ? 'ok' : 'warn'}
+                            variant={
+                              s.status === 'COMPLETED'
+                                ? 'ok'
+                                : s.status === 'FAILED'
+                                  ? 'danger'
+                                  : s.status === 'RUNNING'
+                                    ? 'loading'
+                                    : 'warn'
+                            }
                             label={s.status}
                           />
+                          {s.error_message && (
+                            <p
+                              className="mt-1 max-w-[16rem] truncate text-[10px] text-red-400"
+                              title={s.error_message}
+                            >
+                              {s.error_message}
+                            </p>
+                          )}
                         </td>
                         <td className="py-2 pr-3 text-neutral-300">
                           {s.metrics?.walk_forward_f1_mean != null

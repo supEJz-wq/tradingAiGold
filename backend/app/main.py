@@ -1,8 +1,10 @@
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 
 from app.api.analysis import router as analysis_router
 from app.api.backtesting import router as backtesting_router
@@ -13,6 +15,7 @@ from app.api.risk import router as risk_router
 from app.api.signals import router as signals_router
 from app.api.training import router as training_router
 from app.core.config import get_settings
+from app.core.frontend import mount_frontend
 from app.core.logging import configure_logging
 from app.services.signals.monitor import signal_monitor
 
@@ -48,6 +51,7 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 app.include_router(health_router, prefix="/api/v1")
 app.include_router(market_data_router, prefix="/api/v1")
@@ -57,3 +61,6 @@ app.include_router(backtesting_router, prefix="/api/v1")
 app.include_router(risk_router, prefix="/api/v1")
 app.include_router(signals_router, prefix="/api/v1")
 app.include_router(demo_trading_router, prefix="/api/v1")
+
+# Phase 10 personal release: serve the built frontend from the same process.
+mount_frontend(app, Path(__file__).resolve().parents[2] / "frontend" / "dist")

@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
@@ -186,7 +187,7 @@ class MarketDataIngestionService:
 
     def sync_from_mt5(
         self,
-        timeframes: list[str],
+        timeframes: Sequence[str],
         history_years: int | None = None,
         incremental: bool = True,
     ) -> list[DataImport]:

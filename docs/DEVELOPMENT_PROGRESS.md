@@ -10,6 +10,6 @@
 | 6 | Risk Management | Completed | Approved | Closed by user; 41/41 tests & Ruff passed |
 | 7 | Frontend Dashboard | Completed | Approved | Closed by user; 7/7 Vitest, ESLint, Vite build & 41/41 backend Pytest passed |
 | 8 | Real-Time AI Signals | Completed | Approved | Closed by user; 44/44 Pytest, 7/7 Vitest, ESLint & Vite build passed |
-| 9 | MT5 Demo Auto Trading | Testing | Awaiting Approval | Implementation & all safety/QA tests passed (48/48 Pytest, Ruff, 7/7 Vitest, ESLint, Vite build) |
-| 10 | Optimization and Personal Release | Not Started | Not Approved | — |
+| 9 | MT5 Demo Auto Trading | Completed | Approved | Approved by user on 2026-12-05; `SignalMonitor` auto-execution loop, live-account auto-halt, 50/50 Pytest, Ruff, 7/7 Vitest, ESLint, Vite build |
+| 10 | Optimization and Personal Release | Completed | Approved | Approved by user on 2026-12-05; route-level code splitting + vendor chunks, GZip, single-process SPA release (`mount_frontend`), `scripts/run_local.ps1`, `docs/RELEASE.md`, 52/52 Pytest, Ruff, Pyright, 7/7 Vitest, ESLint, Vite build |
 

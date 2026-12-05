@@ -1,12 +1,26 @@
 # Changelog
 
+## [Unreleased] - 2026-12-05
+- Added live training progress: `TrainingService.run_training_sync()` now commits a `RUNNING` session up front and updates it to `COMPLETED` or `FAILED` (with `ErrorMessage` and `CompletedAtUTC`).
+- `TrainingPage.jsx` now polls sessions/models every 5 s and renders `RUNNING` (spinner), `COMPLETED`, and `FAILED` states plus the failure message.
+- Added `test_training_session_is_marked_failed_with_error_message` and isolated the signals integration test from pre-existing active models (53/53 Pytest passing).
+
+## [Phase 10] - 2026-12-05
+- Optimized the frontend with route-level code splitting (`React.lazy` + `Suspense`) and Vite vendor chunking (`react`, `charts`), shrinking the initial bundle.
+- Added `GZipMiddleware` to the FastAPI app for compressed API and static responses.
+- Added `app.core.frontend.mount_frontend()` so a single FastAPI process serves the built React SPA with client-side-routing fallback, a path-traversal guard, and a `404` guard for unknown `/api/*` paths.
+- Added `scripts/run_local.ps1` (build-if-needed + launch) and `docs/RELEASE.md` (release, backup, rollback, and verification runbook).
+- Added Phase 10 unit tests (`P10-TC-02`, `P10-TC-03`) and bumped the release version to `1.4.0`.
+- Verified `52/52` backend Pytest tests, 0 Ruff errors, 0 Pyright errors, `7/7` frontend Vitest tests, ESLint (0 errors), and Vite production build, and updated Phase 10 docs.
+
 ## [Phase 9] - 2026-11-30
 - Fixed code-hygiene items (`pyrightconfig.json`, `backend/app/**/__init__.py`, `ingestion.py` `_fetch_chunked` guard, `migrations/env.py` duplicate import cleanup).
 - Created demo-account-only `MT5DemoExecutionAdapter` (`trading/execution/mt5_demo_adapter.py`) enforcing `ACCOUNT_TRADE_MODE_DEMO`, mandatory SL/TP, dynamic filling mode, and explicit position closing.
 - Added `DemoTrade` model (`backend/app/models/demo_trading.py`) and applied Alembic migration `0008_phase9_demo_trades`.
 - Implemented `DemoExecutionService` and `/api/v1/demo-trading/*` endpoints gated by Phase 6 `RiskService.validate_trade()`, with duplicate prevention, reconciliation, disconnection recovery, and demo performance reporting.
-- Wired live demo account telemetry, manual auto-trading confirmation toggle, open position explicit close, reconciliation, and execution history into `DemoTradingPage.jsx`.
-- Verified `48/48` backend Pytest tests, 0 Ruff errors, `7/7` frontend Vitest tests, ESLint (0 errors), and Vite production build (`5.09s`), and updated Phase 9 docs.
+- Wired `SignalMonitor.run_cycle()` to execute eligible `BUY`/`SELL` signals through `DemoExecutionService` + `RiskService` and reconcile open positions only when `auto_trading_enabled` is manually enabled and Emergency Stop is inactive, with automatic Emergency Stop activation if a non-demo MT5 account is ever detected.
+- Wired live demo account telemetry, manual auto-trading confirmation toggle, controlled single-signal demo execution, open position explicit close, reconciliation, and execution history into `DemoTradingPage.jsx`.
+- Verified `50/50` backend Pytest tests (including `P9-TC-01`..`P9-TC-10`), 0 Ruff errors, `7/7` frontend Vitest tests, ESLint (0 errors), and Vite production build (`7.80s`), and updated Phase 9 docs.
 
 ## [Phase 8] - 2026-11-30
 - Added `ai/inference/predictor.py` (`SignalPredictor`) for thresholded 3-class `BUY`/`SELL`/`HOLD` probability inference.

@@ -1,14 +1,15 @@
 import json
 import logging
-import sys
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, true
 from sqlalchemy.orm import Session
 
-from app.core.config import ROOT_DIR
+from ai.features.pipeline import build_multi_timeframe_features
+from ai.inference.predictor import SignalPredictor
+from ai.registry.artifact_store import load_model_bundle
 from app.models.ai import AIModel
 from app.models.market_data import MarketCandle
 from app.models.signals import TradingSignal
@@ -16,14 +17,7 @@ from app.models.system import SystemLog
 from app.services.analysis.service import TIMEFRAMES, AnalysisService
 from app.services.market_data.ingestion import MarketDataIngestionService
 from app.services.risk.service import RiskService
-
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
-
-from ai.features.pipeline import build_multi_timeframe_features  # noqa: E402
-from ai.inference.predictor import SignalPredictor  # noqa: E402
-from ai.registry.artifact_store import load_model_bundle  # noqa: E402
-from trading.risk.engine import is_market_open_utc  # noqa: E402
+from trading.risk.engine import is_market_open_utc
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +56,7 @@ class SignalEngineService:
         model = self.db.scalar(
             select(AIModel).where(
                 AIModel.ApprovalStatus == "APPROVED",
-                AIModel.IsActive == True,  # noqa: E712
+                AIModel.IsActive == true(),
             )
         )
         if model is None:

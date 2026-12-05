@@ -59,7 +59,7 @@ def synchronize_higher_timeframes(
         htf_prep["close_time_utc"] = htf_prep["open_time_utc"] + TIMEFRAME_DELTAS[tf]
 
         cols_to_keep = ["close_time_utc"] + [c for c in HTF_EXPORT_COLUMNS if c in htf_prep.columns]
-        htf_slice = htf_prep[cols_to_keep].rename(
+        htf_slice = pd.DataFrame(htf_prep[cols_to_keep]).rename(
             columns={c: f"{prefix}_{c}" for c in cols_to_keep if c != "close_time_utc"}
         )
 
