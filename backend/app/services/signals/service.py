@@ -11,15 +11,18 @@ from ai.features.pipeline import build_multi_timeframe_features
 from ai.inference.predictor import SignalPredictor
 from ai.registry.artifact_store import load_model_bundle
 from app.models.ai import AIModel
+from app.models.brain import BrainNode
 from app.models.market_data import MarketCandle
 from app.models.signals import TradingSignal
-from app.models.system import SystemLog
+from app.models.system import AppSetting, SystemLog
 from app.services.analysis.service import TIMEFRAMES, AnalysisService
 from app.services.market_data.ingestion import MarketDataIngestionService
 from app.services.risk.service import RiskService
 from trading.risk.engine import is_market_open_utc
 
 logger = logging.getLogger(__name__)
+
+KEY_SIGNALS_SECOND_BRAIN = "signals.use_second_brain"
 
 
 def _utc_now() -> datetime:
@@ -35,6 +38,83 @@ class SignalEngineService:
 
     def __init__(self, db: Session) -> None:
         self.db = db
+
+    def is_second_brain_enabled(self) -> bool:
+        row = self.db.scalar(
+            select(AppSetting).where(AppSetting.SettingKey == KEY_SIGNALS_SECOND_BRAIN)
+        )
+        return bool(row and (row.SettingValue or "").strip().lower() == "true")
+
+    def get_second_brain_status(self) -> dict[str, Any]:
+        wins = list(
+            self.db.scalars(
+                select(BrainNode)
+                .where(BrainNode.Status == "WIN", BrainNode.Kind != "TRADE")
+                .order_by(BrainNode.ExpectancyR.desc())
+            ).all()
+        )
+        best_exp = max(
+            (float(w.ExpectancyR) for w in wins if w.ExpectancyR is not None),
+            default=None,
+        )
+        return {
+            "enabled": self.is_second_brain_enabled(),
+            "win_strategy_count": len(wins),
+            "best_expectancy_r": best_exp,
+            "matching_win_strategies": [w.Title for w in wins[:5]],
+        }
+
+    def set_second_brain_enabled(self, enabled: bool) -> dict[str, Any]:
+        row = self.db.scalar(
+            select(AppSetting).where(AppSetting.SettingKey == KEY_SIGNALS_SECOND_BRAIN)
+        )
+        val = "true" if enabled else "false"
+        if row is None:
+            self.db.add(
+                AppSetting(
+                    SettingKey=KEY_SIGNALS_SECOND_BRAIN,
+                    SettingValue=val,
+                    Description="Require Second Brain WIN strategy confirmation on signals",
+                )
+            )
+        else:
+            row.SettingValue = val
+            row.UpdatedAtUTC = _utc_now()
+        self._log_system_event(
+            "INFO",
+            f"Signal Engine Second Brain filter {'enabled' if enabled else 'disabled'}.",
+            {"enabled": enabled},
+        )
+        self.db.commit()
+        return self.get_second_brain_status()
+
+    def _check_second_brain_confirmation(self, direction: str) -> tuple[bool, str]:
+        """Check if at least one proven WIN strategy in Second Brain supports direction."""
+        sig_dir = direction.strip().upper()
+        brain_dir = "LONG" if sig_dir == "BUY" else "SHORT"
+        wins = list(
+            self.db.scalars(
+                select(BrainNode)
+                .where(BrainNode.Status == "WIN", BrainNode.Kind != "TRADE")
+                .order_by(BrainNode.ExpectancyR.desc())
+            ).all()
+        )
+        matched: list[BrainNode] = []
+        for w in wins:
+            node_dir = (w.Direction or "BOTH").upper()
+            title_upper = w.Title.upper()
+            if "(BUY)" in title_upper and sig_dir != "BUY":
+                continue
+            if "(SELL)" in title_upper and sig_dir != "SELL":
+                continue
+            if node_dir in ("BOTH", brain_dir, sig_dir):
+                matched.append(w)
+
+        if not matched:
+            return False, "SECOND_BRAIN_NO_WIN_MATCH"
+        top = matched[0]
+        exp_txt = f"{float(top.ExpectancyR):.2f}R" if top.ExpectancyR is not None else "WIN"
+        return True, f"SECOND_BRAIN_CONFIRMED ({top.Title[:45]} · {exp_txt})"
 
     def _log_system_event(
         self,
@@ -73,8 +153,8 @@ class SignalEngineService:
     def evaluate_latest(
         self,
         symbol_id: int,
-        buy_threshold: float = 0.50,
-        sell_threshold: float = 0.50,
+        buy_threshold: float | None = None,
+        sell_threshold: float | None = None,
         max_candle_age_minutes: int = 30,
         sync_from_mt5: bool = False,
         now_utc: datetime | None = None,
@@ -167,6 +247,14 @@ class SignalEngineService:
         if stop_status.get("active"):
             blockers.append("EMERGENCY_STOP_ACTIVE")
 
+        brain_note: str | None = None
+        if pred.final_signal in ("BUY", "SELL") and self.is_second_brain_enabled():
+            brain_ok, brain_msg = self._check_second_brain_confirmation(pred.final_signal)
+            if not brain_ok:
+                blockers.append(brain_msg)
+            else:
+                brain_note = brain_msg
+
         if pred.final_signal == "HOLD":
             risk_eligible = False
             signal_status = "GENERATED"
@@ -174,7 +262,12 @@ class SignalEngineService:
         else:
             risk_eligible = len(blockers) == 0
             signal_status = "GENERATED" if risk_eligible else "BLOCKED_INELIGIBLE"
-            note = "; ".join(blockers) if blockers else "ELIGIBLE"
+            if blockers:
+                note = "; ".join(blockers)
+            elif brain_note:
+                note = f"ELIGIBLE; {brain_note}"
+            else:
+                note = "ELIGIBLE"
 
         signal_row = TradingSignal(
             SymbolID=symbol_id,

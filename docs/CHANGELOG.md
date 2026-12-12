@@ -1,5 +1,22 @@
 # Changelog
 
+## [Phase 12] - 2026-12-12
+- Added `NewsEvent` (`NewsEvents`) and `NewsHeadline` (`NewsHeadlines`) models with Alembic migration `0010_phase12_news_tables`.
+- Implemented free-source news & macro ingestion (`backend/app/services/news/rss.py`, `calendar_loader.py`, `service.py`) covering FOMC calendar CSV, Federal Reserve RSS, FXStreet RSS, Kitco RSS, and GDELT DOC 2.0 with per-source error isolation.
+- Added 10-year FRED macro/cross-asset backfill (`CPIAUCSL`, `PCEPILFE`, `PAYEMS`, `UNRATE`, `ICSA`, `DFII10`, `DGS10`, `DTWEXBGS`) and post-event `XAU/USD` reaction study (`backend/app/services/news/history.py`, `scripts/backfill_news_history.py`).
+- Implemented deterministic XAU/USD News Bias Engine (`scoring.py`, `bias.py`) and `/api/v1/news/*` endpoints (`events`, `headlines`, `refresh`, `score`, `bias`, `backfill`, `event-study`).
+- Added `/news` (**News Bias**) page (`frontend/src/pages/NewsPage.jsx`) with bias summary, 3-pillar confirmation, upcoming events, scored headlines, and historical event study table.
+- Integrated **Second Brain News Memory** on winning demo trades (`DURING_NEWS` / `CONFIRMS` links + structured `news_memory` inspector card) and opt-in **News Trading Gate** (`OFF`, `BLACKOUT_ONLY`, `CONFLUENCE_ONLY`, `BIAS_STRICT`) in Auto Demo Trading (`DemoTradingPage.jsx`, `SignalMonitor`).
+
+## [Phase 11] - 2026-12-12
+- Added **Second Brain** (`BrainNodes` / `BrainLinks`, migration `0009_phase11_second_brain`, `/second-brain` page, `/api/v1/brain/*` endpoints) with strict wins-only gating (`>=30` trades, expectancy `> 0R`, PF `>= 1.0`), batch-loaded `harvest_wins()`, organized category-cluster layout, full-screen view, and **Use Second Brain Memory** auto-recording toggle in Auto Demo Trading.
+
+## [Unreleased] - 2026-12-07
+- Fixed MT5 candle sync: `fetch_rates_range` now passes naive datetimes (MT5 returns partial data for timezone-aware ranges), and incremental sync imports the tail from the terminal's live buffer via `fetch_latest_rates` so recent bars are no longer missed.
+- Added live candle streaming: `GET /api/v1/market-data/stream` WebSocket pushes the forming XAU/USD bar from MT5 (`fetch_live_bars`), `openMarketDataStream()` in the frontend API client, and `CandlestickChart` now updates the last bar in place with a LIVE indicator on the Market Analysis page.
+- Raising the training candle cap to 200,000 so the full 5-year history is used.
+- Added unit/WebSocket tests covering naive range queries, forming-bar handling, and the live stream (56/56 Pytest passing, Ruff, Pyright, ESLint, 7/7 Vitest, Vite build).
+
 ## [Unreleased] - 2026-12-05
 - Added live training progress: `TrainingService.run_training_sync()` now commits a `RUNNING` session up front and updates it to `COMPLETED` or `FAILED` (with `ErrorMessage` and `CompletedAtUTC`).
 - `TrainingPage.jsx` now polls sessions/models every 5 s and renders `RUNNING` (spinner), `COMPLETED`, and `FAILED` states plus the failure message.

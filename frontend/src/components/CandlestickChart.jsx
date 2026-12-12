@@ -2,8 +2,22 @@ import { useEffect, useRef } from 'react'
 import { ColorType, createChart } from 'lightweight-charts'
 import { EmptyState } from './StatePanels'
 
-export default function CandlestickChart({ candles = [], height = 340, title }) {
+function toChartBar(candle) {
+  const rawTime = String(candle.open_time_utc || '')
+  const utcIso = rawTime.endsWith('Z') ? rawTime : `${rawTime}Z`
+  return {
+    time: Math.floor(new Date(utcIso).getTime() / 1000),
+    open: Number(candle.open),
+    high: Number(candle.high),
+    low: Number(candle.low),
+    close: Number(candle.close),
+  }
+}
+
+export default function CandlestickChart({ candles = [], height = 340, title, liveCandle }) {
   const containerRef = useRef(null)
+  const chartRef = useRef(null)
+  const seriesRef = useRef(null)
 
   useEffect(() => {
     const container = containerRef.current
@@ -43,17 +57,7 @@ export default function CandlestickChart({ candles = [], height = 340, title }) 
     })
 
     const formatted = candles
-      .map((c) => {
-        const rawTime = String(c.open_time_utc || '')
-        const utcIso = rawTime.endsWith('Z') ? rawTime : `${rawTime}Z`
-        return {
-          time: Math.floor(new Date(utcIso).getTime() / 1000),
-          open: Number(c.open),
-          high: Number(c.high),
-          low: Number(c.low),
-          close: Number(c.close),
-        }
-      })
+      .map(toChartBar)
       .filter((c) => Number.isFinite(c.time) && Number.isFinite(c.close))
       .sort((a, b) => a.time - b.time)
 
@@ -61,6 +65,8 @@ export default function CandlestickChart({ candles = [], height = 340, title }) 
       series.setData(formatted)
       chart.timeScale().fitContent()
     }
+    chartRef.current = chart
+    seriesRef.current = series
 
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
@@ -73,9 +79,25 @@ export default function CandlestickChart({ candles = [], height = 340, title }) 
 
     return () => {
       observer.disconnect()
+      chartRef.current = null
+      seriesRef.current = null
       chart.remove()
     }
   }, [candles, height])
+
+  // Live updates: replace/append the last bar and keep it in view.
+  useEffect(() => {
+    if (!liveCandle || !seriesRef.current) return
+    const bar = toChartBar(liveCandle)
+    if (Number.isFinite(bar.time) && Number.isFinite(bar.close)) {
+      seriesRef.current.update(bar)
+      const timeScale = chartRef.current?.timeScale()
+      // Follow the newest bar only when the user has not scrolled back.
+      if (timeScale && timeScale.scrollPosition() <= 1) {
+        timeScale.scrollToRealTime()
+      }
+    }
+  }, [liveCandle])
 
   if (!candles || candles.length === 0) {
     return (

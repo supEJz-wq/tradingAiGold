@@ -81,6 +81,38 @@ export function triggerMt5Sync({
   })
 }
 
+// Live candle stream (WebSocket). Returns an unsubscribe function.
+export function openMarketDataStream({
+  timeframe = 'M15',
+  intervalSeconds = 2,
+  onCandle,
+  onStatus,
+  onError,
+} = {}) {
+  if (typeof WebSocket === 'undefined') return () => {}
+
+  const wsBase = API_BASE_URL.replace(/^http/, 'ws')
+  const params = new URLSearchParams({
+    timeframe,
+    interval_seconds: String(intervalSeconds),
+  })
+  const ws = new WebSocket(`${wsBase}/market-data/stream?${params.toString()}`)
+
+  ws.onmessage = (event) => {
+    try {
+      const message = JSON.parse(event.data)
+      if (message.type === 'candle') onCandle?.(message.candle)
+      else if (message.type === 'status') onStatus?.(message)
+      else if (message.type === 'error') onError?.(message.detail)
+    } catch {
+      // Ignore malformed frames.
+    }
+  }
+  ws.onerror = () => onError?.('Live stream connection error')
+
+  return () => ws.close()
+}
+
 // Multi-Timeframe Analysis (Phase 3)
 export function getAnalysisSummary(symbolId) {
   return requestJson(`/analysis/summary?symbol_id=${symbolId}`)
@@ -233,6 +265,17 @@ export function stopSignalMonitor() {
   return requestJson('/signals/monitor/stop', { method: 'POST' })
 }
 
+export function getSignalsSecondBrain() {
+  return requestJson('/signals/second-brain')
+}
+
+export function setSignalsSecondBrain(enabled) {
+  return requestJson('/signals/second-brain', {
+    method: 'POST',
+    body: { enabled },
+  })
+}
+
 // MT5 Demo Auto Trading (Phase 9 — Demo Account Only)
 export function getDemoTradingStatus() {
   return requestJson('/demo-trading/status')
@@ -244,6 +287,24 @@ export function setDemoAutoTrading({ enabled, confirmDemoOnly = false }) {
     body: {
       enabled,
       confirm_demo_only: confirmDemoOnly,
+    },
+  })
+}
+
+export function setDemoSecondBrain(enabled) {
+  return requestJson('/demo-trading/second-brain', {
+    method: 'POST',
+    body: {
+      enabled,
+    },
+  })
+}
+
+export function setDemoNewsMode(mode) {
+  return requestJson('/demo-trading/news-mode', {
+    method: 'POST',
+    body: {
+      mode,
     },
   })
 }
@@ -279,4 +340,72 @@ export function getDemoTrades(limit = 100) {
 
 export function getDemoPerformanceReport() {
   return requestJson('/demo-trading/report')
+}
+
+// Second Brain — wins-only strategy knowledge graph (Phase 11)
+export function getBrainGraph() {
+  return requestJson('/brain/graph')
+}
+
+export function createBrainNode(payload) {
+  return requestJson('/brain/nodes', { method: 'POST', body: payload })
+}
+
+export function updateBrainNode(nodeId, payload) {
+  return requestJson(`/brain/nodes/${nodeId}`, { method: 'PUT', body: payload })
+}
+
+export function deleteBrainNode(nodeId) {
+  return requestJson(`/brain/nodes/${nodeId}`, { method: 'DELETE' })
+}
+
+export function saveBrainNodePosition(nodeId, posX, posY) {
+  return requestJson(`/brain/nodes/${nodeId}/position`, {
+    method: 'PUT',
+    body: { pos_x: posX, pos_y: posY },
+  })
+}
+
+export function createBrainLink(payload) {
+  return requestJson('/brain/links', { method: 'POST', body: payload })
+}
+
+export function deleteBrainLink(linkId) {
+  return requestJson(`/brain/links/${linkId}`, { method: 'DELETE' })
+}
+
+export function harvestBrainWins() {
+  return requestJson('/brain/harvest', { method: 'POST' })
+}
+
+// Phase 12: News trading & bias engine
+export function getNewsBias(lookbackHours = 72) {
+  return requestJson(`/news/bias?lookback_hours=${lookbackHours}`)
+}
+
+export function getNewsEvents({ upcomingOnly = false, impact = '', limit = 50 } = {}) {
+  const params = new URLSearchParams({
+    upcoming_only: String(upcomingOnly),
+    limit: String(limit),
+  })
+  if (impact) params.set('impact', impact)
+  return requestJson(`/news/events?${params.toString()}`)
+}
+
+export function getNewsHeadlines({ source = '', limit = 50 } = {}) {
+  const params = new URLSearchParams({ limit: String(limit) })
+  if (source) params.set('source', source)
+  return requestJson(`/news/headlines?${params.toString()}`)
+}
+
+export function refreshNews(fetchRemote = true) {
+  return requestJson(`/news/refresh?fetch_remote=${String(fetchRemote)}`, { method: 'POST' })
+}
+
+export function scoreNewsHeadlines(rescoreAll = false) {
+  return requestJson(`/news/score?rescore_all=${String(rescoreAll)}`, { method: 'POST' })
+}
+
+export function getNewsEventStudy(seedBrain = false) {
+  return requestJson(`/news/event-study?seed_brain=${String(seedBrain)}`)
 }

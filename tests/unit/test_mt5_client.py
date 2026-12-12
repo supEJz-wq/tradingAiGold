@@ -48,6 +48,7 @@ def _make_fake_mt5(trade_mode: int = 0):
         symbol_select=lambda name, enable: True,
         symbols_get=list,
         copy_rates_range=lambda *args: [],
+        copy_rates_from_pos=lambda *args: [],
     )
 
 
@@ -85,7 +86,11 @@ def test_mt5_client_excludes_unclosed_current_candle():
     open_ts = int((now_utc - timedelta(minutes=5)).replace(tzinfo=UTC).timestamp())
 
     fake_mt5 = _make_fake_mt5(trade_mode=0)
-    fake_mt5.copy_rates_range = lambda *args: [
+    captured_args: list[tuple] = []
+
+    def _fake_copy_rates_range(*args):
+        captured_args.append(args)
+        return [
         {
             "time": closed_ts,
             "open": 2600.0,
@@ -106,9 +111,11 @@ def test_mt5_client_excludes_unclosed_current_candle():
             "spread": 15,
             "real_volume": 0,
         },
-    ]
+        ]
 
-    client = MT5Client(mt5_module=fake_mt5)
+    fake_mt5.copy_rates_range = _fake_copy_rates_range
+
+    client = MT5Client(mt5_module=fake_mt5, broker_utc_offset_hours=0)
     client.connect()
     candles = client.fetch_rates_range(
         "XAUUSD",
@@ -118,3 +125,66 @@ def test_mt5_client_excludes_unclosed_current_candle():
     )
     assert len(candles) == 1
     assert candles[0]["close"] == Decimal("2602.0")
+    # MT5 treats naive datetimes as PC-local time, so absolute instants are
+    # passed as timezone-aware UTC values.
+    _, _, query_start, query_end = captured_args[0]
+    assert query_start.tzinfo is not None
+    assert query_end.tzinfo is not None
+
+
+def test_fetch_live_bars_keeps_forming_bar():
+    base_ts = 1767225600
+
+    def _row(offset_min: int, close: float) -> dict:
+        return {
+            "time": base_ts + offset_min * 60,
+            "open": 2600.0,
+            "high": 2605.0,
+            "low": 2598.0,
+            "close": close,
+            "tick_volume": 100,
+            "spread": 15,
+            "real_volume": 0,
+        }
+
+    fake_mt5 = _make_fake_mt5(trade_mode=0)
+    fake_mt5.copy_rates_from_pos = lambda symbol, tf, pos, count: [
+        _row(15, 2602.0),
+        _row(30, 2603.0),  # forming bar stays for live updates
+    ]
+
+    client = MT5Client(mt5_module=fake_mt5)
+    client.connect()
+    bars = client.fetch_live_bars("XAUUSD", "M15", count=2)
+
+    assert [b["close"] for b in bars] == [2602.0, 2603.0]
+    assert all(isinstance(b["open_time_utc"], datetime) for b in bars)
+
+
+def test_fetch_latest_rates_drops_forming_bar_and_uses_position_api():
+    base_ts = 1767225600  # 2026-01-01T00:00:00Z
+
+    def _row(offset_min: int, close: float) -> dict:
+        return {
+            "time": base_ts + offset_min * 60,
+            "open": 2600.0,
+            "high": 2605.0,
+            "low": 2598.0,
+            "close": close,
+            "tick_volume": 100,
+            "spread": 15,
+            "real_volume": 0,
+        }
+
+    fake_mt5 = _make_fake_mt5(trade_mode=0)
+    fake_mt5.copy_rates_from_pos = lambda symbol, tf, pos, count: [
+        _row(0, 2601.0),
+        _row(15, 2602.0),
+        _row(30, 2603.0),  # forming bar, must be dropped
+    ]
+
+    client = MT5Client(mt5_module=fake_mt5)
+    client.connect()
+    candles = client.fetch_latest_rates("XAUUSD", "M15", count=3)
+
+    assert [c["close"] for c in candles] == [Decimal("2601.0"), Decimal("2602.0")]

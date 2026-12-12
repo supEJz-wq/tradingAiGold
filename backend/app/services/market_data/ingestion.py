@@ -212,6 +212,7 @@ class MarketDataIngestionService:
             jobs: list[DataImport] = []
             for tf in timeframes:
                 start_utc = default_start
+                latest: datetime | None = None
                 if incremental:
                     latest = self.db.scalar(
                         select(MarketCandle.OpenTimeUTC)
@@ -235,10 +236,52 @@ class MarketDataIngestionService:
                     end_utc=now_utc,
                 )
                 jobs.append(job)
+
+                if incremental:
+                    tail_job = self._sync_latest_tail(
+                        client=client,
+                        broker_id=broker.BrokerID,
+                        symbol_id=symbol.SymbolID,
+                        symbol_name=symbol.SymbolName,
+                        timeframe=tf,
+                        latest_stored=latest,
+                    )
+                    if tail_job is not None:
+                        jobs.append(tail_job)
             return jobs
         finally:
             if own_client:
                 client.shutdown()
+
+    def _sync_latest_tail(
+        self,
+        client: MT5Client,
+        broker_id: int,
+        symbol_id: int,
+        symbol_name: str,
+        timeframe: str,
+        latest_stored: datetime | None,
+    ) -> DataImport | None:
+        """Import bars newer than the last stored candle from the terminal buffer.
+
+        ``copy_rates_range`` can lag behind the live bars held by the terminal, so
+        the tail is read positionally instead. Returns ``None`` when nothing is new.
+        """
+        tail_rows = client.fetch_latest_rates(symbol_name, timeframe)
+        if latest_stored is not None:
+            tail_rows = [r for r in tail_rows if r["open_time_utc"] > latest_stored]
+        if not tail_rows:
+            return None
+
+        return self.ingest_candles(
+            broker_id=broker_id,
+            symbol_id=symbol_id,
+            symbol_name=symbol_name,
+            timeframe=timeframe,
+            start_utc=tail_rows[0]["open_time_utc"],
+            end_utc=tail_rows[-1]["open_time_utc"],
+            raw_candles=tail_rows,
+        )
 
     def _fetch_chunked(
         self,

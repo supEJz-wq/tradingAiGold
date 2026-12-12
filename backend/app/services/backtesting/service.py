@@ -90,16 +90,19 @@ class BacktestService:
             raise LookupError(f"AIModel {req.model_id} not found.")
 
         bundle = load_model_bundle(model_row.ArtifactPath)
+        # Only override bundle-swept thresholds when the caller set them.
+        explicit = req.model_fields_set
         strategy = ModelBundleStrategy(
             bundle=bundle,
-            buy_threshold=req.buy_threshold,
-            sell_threshold=req.sell_threshold,
+            buy_threshold=req.buy_threshold if "buy_threshold" in explicit else None,
+            sell_threshold=req.sell_threshold if "sell_threshold" in explicit else None,
             name=model_row.ModelVersion,
         )
         return strategy, model_row.ModelID
 
     @staticmethod
-    def _build_config(req: BacktestRunRequest) -> BacktestConfig:
+    def _build_config(req: BacktestRunRequest, strategy: Strategy | None = None) -> BacktestConfig:
+        bundle_strategy = strategy if isinstance(strategy, ModelBundleStrategy) else None
         return BacktestConfig(
             initial_balance=req.initial_balance,
             risk_per_trade_pct=req.risk_per_trade_pct,
@@ -109,15 +112,25 @@ class BacktestService:
             default_spread_points=req.default_spread_points,
             slippage_points=req.slippage_points,
             commission_per_lot=req.commission_per_lot,
-            buy_threshold=req.buy_threshold,
-            sell_threshold=req.sell_threshold,
+            buy_threshold=(
+                req.buy_threshold
+                if req.buy_threshold is not None
+                else (bundle_strategy.buy_threshold if bundle_strategy else 0.60)
+            ),
+            sell_threshold=(
+                req.sell_threshold
+                if req.sell_threshold is not None
+                else (bundle_strategy.sell_threshold if bundle_strategy else 0.60)
+            ),
+            trailing_stop_r=req.trailing_stop_r,
+            cooldown_bars=req.cooldown_bars,
         )
 
     def run_backtest(self, req: BacktestRunRequest) -> tuple[BacktestRun, BacktestReport]:
         spec = self._load_symbol_spec(req.symbol_id)
         feature_df = self._load_feature_df(req.symbol_id, req.start_utc, req.end_utc)
         strategy, model_id = self._resolve_strategy(req)
-        config = self._build_config(req)
+        config = self._build_config(req, strategy)
 
         report = BacktestEngine(spec=spec, config=config).run(feature_df, strategy)
 
@@ -177,7 +190,7 @@ class BacktestService:
         spec = self._load_symbol_spec(req.symbol_id)
         feature_df = self._load_feature_df(req.symbol_id, req.start_utc, req.end_utc)
         strategy, _ = self._resolve_strategy(req)
-        base_config = self._build_config(req)
+        base_config = self._build_config(req, strategy)
 
         scenarios = run_cost_sensitivity(
             feature_df=feature_df,

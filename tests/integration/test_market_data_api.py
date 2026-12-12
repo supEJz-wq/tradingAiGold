@@ -103,3 +103,61 @@ def test_idempotent_candle_ingestion_on_goldai_db():
         db.close()
         transaction.rollback()
         connection.close()
+
+
+def test_live_candle_stream_pushes_status_and_candle(monkeypatch):
+    from app.api import market_data as market_data_api
+
+    class FakeMT5Client:
+        def connect(self):
+            return AccountSummary(
+                login=999999,
+                company="Stream Test Broker",
+                server="Stream-Demo",
+                trade_mode=0,
+                is_demo=True,
+            )
+
+        def resolve_symbol(self, hint):
+            return SymbolSpec(
+                symbol_name="XAUUSD",
+                contract_size=Decimal(100),
+                tick_size=Decimal("0.01"),
+                tick_value=Decimal(1),
+                point_size=Decimal("0.01"),
+                digits=2,
+                min_lot=Decimal("0.01"),
+                max_lot=Decimal(100),
+                lot_step=Decimal("0.01"),
+                trade_mode=4,
+            )
+
+        def fetch_live_bars(self, symbol_name, timeframe, count=2):
+            return [
+                {
+                    "open_time_utc": datetime(2026, 1, 5, 10, 15),
+                    "open": 2600.0,
+                    "high": 2604.5,
+                    "low": 2599.0,
+                    "close": 2603.2,
+                    "tick_volume": 150,
+                    "spread_points": 18,
+                }
+            ]
+
+        def shutdown(self):
+            return None
+
+    monkeypatch.setattr(market_data_api, "MT5Client", FakeMT5Client)
+
+    with client.websocket_connect(
+        "/api/v1/market-data/stream?timeframe=M15&interval_seconds=1"
+    ) as websocket:
+        status_message = websocket.receive_json()
+        assert status_message["type"] == "status"
+        assert status_message["symbol"] == "XAUUSD"
+        assert status_message["is_demo"] is True
+
+        candle_message = websocket.receive_json()
+        assert candle_message["type"] == "candle"
+        assert candle_message["candle"]["close"] == 2603.2

@@ -23,6 +23,7 @@ vi.mock('../services/api', () => ({
   getImports: vi.fn(),
   getQualityIssues: vi.fn(),
   triggerMt5Sync: vi.fn(),
+  openMarketDataStream: vi.fn(() => () => {}),
   getAnalysisSummary: vi.fn(),
   getAnalysisFeatures: vi.fn(),
   startTraining: vi.fn(),
@@ -50,14 +51,32 @@ vi.mock('../services/api', () => ({
   getSignalMonitorStatus: vi.fn(),
   startSignalMonitor: vi.fn(),
   stopSignalMonitor: vi.fn(),
+  getSignalsSecondBrain: vi.fn(),
+  setSignalsSecondBrain: vi.fn(),
   getDemoTradingStatus: vi.fn(),
   setDemoAutoTrading: vi.fn(),
+  setDemoSecondBrain: vi.fn(),
+  setDemoNewsMode: vi.fn(),
   executeDemoSignal: vi.fn(),
   getDemoOpenPositions: vi.fn(),
   closeDemoPosition: vi.fn(),
   reconcileDemoPositions: vi.fn(),
   getDemoTrades: vi.fn(),
   getDemoPerformanceReport: vi.fn(),
+  getBrainGraph: vi.fn(),
+  createBrainNode: vi.fn(),
+  updateBrainNode: vi.fn(),
+  deleteBrainNode: vi.fn(),
+  saveBrainNodePosition: vi.fn(),
+  createBrainLink: vi.fn(),
+  deleteBrainLink: vi.fn(),
+  harvestBrainWins: vi.fn(),
+  getNewsBias: vi.fn(),
+  getNewsEvents: vi.fn(),
+  getNewsHeadlines: vi.fn(),
+  refreshNews: vi.fn(),
+  scoreNewsHeadlines: vi.fn(),
+  getNewsEventStudy: vi.fn(),
 }))
 
 function renderRoute(initialPath) {
@@ -159,6 +178,7 @@ beforeEach(() => {
   api.getRiskConfig.mockResolvedValue({
     max_risk_per_trade_pct: 0.0025,
     max_concurrent_positions: 1,
+    max_trades_per_day: 20,
     daily_loss_cutoff_pct: 0.01,
     max_drawdown_cutoff_pct: 0.05,
     max_spread_points: 60,
@@ -222,6 +242,18 @@ beforeEach(() => {
   api.evaluateSignal.mockResolvedValue({ created: true, signal: sampleSignal })
   api.startSignalMonitor.mockResolvedValue({ running: true, symbol_id: 1, poll_interval_seconds: 60, cycles_completed: 0 })
   api.stopSignalMonitor.mockResolvedValue({ running: false, symbol_id: 1, poll_interval_seconds: 60, cycles_completed: 1 })
+  api.getSignalsSecondBrain.mockResolvedValue({
+    enabled: false,
+    win_strategy_count: 5,
+    best_expectancy_r: 0.58,
+    matching_win_strategies: ['Backtest #44 goldai_xgboost_mtf_s81'],
+  })
+  api.setSignalsSecondBrain.mockResolvedValue({
+    enabled: true,
+    win_strategy_count: 5,
+    best_expectancy_r: 0.58,
+    matching_win_strategies: ['Backtest #44 goldai_xgboost_mtf_s81'],
+  })
   api.getDemoTradingStatus.mockResolvedValue({
     mt5_connected: true,
     is_demo: true,
@@ -241,6 +273,27 @@ beforeEach(() => {
     balance: 10000,
     equity: 10000,
     auto_trading_enabled: true,
+    second_brain_learning_enabled: false,
+  })
+  api.setDemoSecondBrain.mockResolvedValue({
+    mt5_connected: true,
+    is_demo: true,
+    account_login: 900001,
+    balance: 10000,
+    equity: 10000,
+    auto_trading_enabled: false,
+    second_brain_learning_enabled: true,
+    news_trading_mode: 'OFF',
+  })
+  api.setDemoNewsMode.mockResolvedValue({
+    mt5_connected: true,
+    is_demo: true,
+    account_login: 900001,
+    balance: 10000,
+    equity: 10000,
+    auto_trading_enabled: false,
+    second_brain_learning_enabled: true,
+    news_trading_mode: 'CONFLUENCE_ONLY',
   })
   api.getDemoOpenPositions.mockResolvedValue([
     {
@@ -277,6 +330,145 @@ beforeEach(() => {
     win_rate: 0,
     realized_pnl_total: 0,
   })
+  api.getBrainGraph.mockResolvedValue({
+    nodes: [
+      {
+        brain_node_id: 1,
+        title: 'London pullback',
+        kind: 'TECHNIQUE',
+        status: 'WIN',
+        direction: 'LONG',
+        timeframe: 'M15',
+        session: 'London',
+        rules_text: 'Buy first M15 pullback to EMA21 in London.',
+        tags: ['ema', 'london'],
+        source_type: 'BACKTEST',
+        source_ref: 'backtest-1',
+        trade_count: 240,
+        win_rate: 0.52,
+        expectancy_r: 0.31,
+        profit_factor: 1.42,
+        net_return_r: null,
+        strength: 0.8,
+        pos_x: null,
+        pos_y: null,
+        notes: null,
+      },
+      {
+        brain_node_id: 2,
+        title: 'GoldAI Core',
+        kind: 'CONCEPT',
+        status: 'ACTIVE',
+        direction: 'BOTH',
+        timeframe: 'M15',
+        session: null,
+        rules_text: null,
+        tags: [],
+        source_type: 'MANUAL',
+        source_ref: 'goldai-core',
+        trade_count: null,
+        win_rate: null,
+        expectancy_r: null,
+        profit_factor: null,
+        net_return_r: null,
+        strength: 0.5,
+        pos_x: null,
+        pos_y: null,
+        notes: null,
+      },
+    ],
+    links: [
+      {
+        brain_link_id: 1,
+        source_node_id: 1,
+        target_node_id: 2,
+        relation: 'TRADES_IN',
+        weight: 1,
+      },
+    ],
+    stats: { node_count: 2, link_count: 1, win_count: 1, candidate_count: 0, best_expectancy_r: 0.31 },
+  })
+  api.harvestBrainWins.mockResolvedValue({
+    created_nodes: 0,
+    updated_nodes: 1,
+    created_links: 0,
+    details: [],
+  })
+  api.updateBrainNode.mockResolvedValue({})
+  api.getNewsBias.mockResolvedValue({
+    symbol: 'XAUUSD',
+    as_of_utc: '2026-12-12T12:00:00',
+    bias: 'BUY',
+    score: 0.42,
+    confidence: 0.68,
+    mode: 'HEADLINE_DRIVEN',
+    aligned_pillars: 1,
+    total_active_pillars: 1,
+    pillars: [
+      { pillar: 'macro_events', label: 'Macro Surprises', score: null, bias: 'NEUTRAL' },
+      { pillar: 'fed_official', label: 'Federal Reserve', score: null, bias: 'NEUTRAL' },
+      { pillar: 'headlines', label: 'Market & Gold Headlines', score: 0.42, bias: 'BUY' },
+    ],
+    next_high_impact_event: {
+      title: 'FOMC Rate Decision',
+      event_time_utc: '2027-01-27T19:00:00',
+      minutes_until: 66614,
+      currency: 'USD',
+      impact: 'HIGH',
+    },
+    reasons: ['Cooler inflation lifts gold bias'],
+  })
+  api.getNewsEvents.mockResolvedValue([
+    {
+      news_event_id: 1,
+      event_key: 'fomc-1',
+      event_time_utc: '2027-01-27T19:00:00',
+      currency: 'USD',
+      title: 'FOMC Rate Decision',
+      impact: 'HIGH',
+      bias: 'NEUTRAL',
+      source: 'fomc_csv',
+    },
+  ])
+  api.getNewsHeadlines.mockResolvedValue([
+    {
+      headline_id: 1,
+      url_hash: 'h1',
+      published_at_utc: '2026-12-12T11:00:00',
+      fetched_at_utc: '2026-12-12T11:05:00',
+      title: 'Gold rallies as inflation cools',
+      url: 'https://example.com/gold-rallies',
+      source: 'fxstreet_news',
+      relevance_score: 0.85,
+      sentiment_score: 0.55,
+      bias: 'BUY',
+    },
+  ])
+  api.refreshNews.mockResolvedValue({
+    events_created: 0,
+    events_skipped: 48,
+    headlines_created: 2,
+    headlines_skipped: 45,
+    headlines_scored: 2,
+    sources: [{ source: 'fomc_csv', ok: true, fetched: 48, created: 0, skipped: 48 }],
+  })
+  api.scoreNewsHeadlines.mockResolvedValue({ scored_count: 1 })
+  api.getNewsEventStudy.mockResolvedValue({
+    studied_events: 70,
+    timeframe: 'H1',
+    seeded_nodes: 0,
+    groups: [
+      {
+        title: 'US Initial Jobless Claims (FRED Weekly)',
+        bias: 'BUY',
+        event_count: 70,
+        win_rate_4h: 0.5143,
+        avg_return_4h_pct: 0.0154,
+        expectancy_r_4h: 0.0309,
+        profit_factor_4h: 1.0788,
+      },
+    ],
+  })
 })
 
 describe('GoldAI Phase 7 Dashboard', () => {
@@ -287,6 +479,8 @@ describe('GoldAI Phase 7 Dashboard', () => {
       ['/training', 'AI Training Center'],
       ['/backtesting', 'Backtesting'],
       ['/signals', 'Signals'],
+      ['/news', 'News & Macro Bias'],
+      ['/second-brain', 'Second Brain'],
       ['/demo-trading', 'Demo Trading & Risk Control'],
       ['/analytics', 'Analytics'],
       ['/settings', 'Settings'],
@@ -365,6 +559,14 @@ describe('GoldAI Phase 7 Dashboard', () => {
     fireEvent.change(reasonInput, { target: { value: 'Operator halt' } })
     fireEvent.click(screen.getByRole('button', { name: /Activate Emergency Stop/i }))
     await waitFor(() => expect(api.triggerEmergencyStop).toHaveBeenCalledWith('Operator halt'))
+
+    const brainCheckbox = screen.getByLabelText(/Use Second Brain for auto trading experience/i)
+    fireEvent.click(brainCheckbox)
+    await waitFor(() => expect(api.setDemoSecondBrain).toHaveBeenCalledWith(true))
+
+    const newsSelect = screen.getByLabelText(/News Trading Gate mode/i)
+    fireEvent.change(newsSelect, { target: { value: 'CONFLUENCE_ONLY' } })
+    await waitFor(() => expect(api.setDemoNewsMode).toHaveBeenCalledWith('CONFLUENCE_ONLY'))
   })
 
   it('P8-TC-06: Signals page displays live probabilities, eligibility, and evaluates M15 candle', async () => {
@@ -379,6 +581,35 @@ describe('GoldAI Phase 7 Dashboard', () => {
     const evalBtn = screen.getByRole('button', { name: /Evaluate Latest M15/i })
     fireEvent.click(evalBtn)
     await waitFor(() => expect(api.evaluateSignal).toHaveBeenCalledWith({ symbol_id: 1 }))
+
+    const brainCheckbox = screen.getByLabelText(/Require Second Brain WIN confirmation for signals/i)
+    fireEvent.click(brainCheckbox)
+    await waitFor(() => expect(api.setSignalsSecondBrain).toHaveBeenCalledWith(true))
+  })
+
+  it('P11-TC-01: Second Brain shows saved winner, inspector evidence, and harvest action', async () => {
+    renderRoute('/second-brain')
+    expect(await screen.findByRole('heading', { name: 'Second Brain' })).toBeInTheDocument()
+    expect((await screen.findAllByText('London pullback')).length).toBeGreaterThanOrEqual(1)
+    // Inspector defaults to the first WIN node and shows its evidence.
+    expect(await screen.findByText(/Buy first M15 pullback/i)).toBeInTheDocument()
+    expect(screen.getAllByText('0.31R').length).toBeGreaterThanOrEqual(1)
+
+    fireEvent.click(screen.getByRole('button', { name: /Harvest winning strategies/i }))
+    await waitFor(() => expect(api.harvestBrainWins).toHaveBeenCalledTimes(1))
+  })
+
+  it('P12-TC-01: News page renders bias snapshot, events, headlines, and refresh action', async () => {
+    renderRoute('/news')
+    expect(await screen.findByRole('heading', { name: 'News & Macro Bias' })).toBeInTheDocument()
+    expect(await screen.findByText('Cooler inflation lifts gold bias')).toBeInTheDocument()
+    expect(await screen.findByText('Gold rallies as inflation cools')).toBeInTheDocument()
+    expect(
+      (await screen.findAllByText('US Initial Jobless Claims (FRED Weekly)')).length,
+    ).toBeGreaterThanOrEqual(1)
+
+    fireEvent.click(screen.getByRole('button', { name: /Refresh News/i }))
+    await waitFor(() => expect(api.refreshNews).toHaveBeenCalledWith(true))
   })
 
   it('P7-TC-07: Settings page updates Risk Config while keeping safety invariants locked', async () => {

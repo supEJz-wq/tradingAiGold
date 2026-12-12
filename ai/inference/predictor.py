@@ -27,8 +27,9 @@ class SignalPredictor:
     def __init__(
         self,
         bundle: dict[str, Any],
-        buy_threshold: float = 0.50,
-        sell_threshold: float = 0.50,
+        buy_threshold: float | None = None,
+        sell_threshold: float | None = None,
+        prob_margin: float | None = None,
     ) -> None:
         if "model" not in bundle or "feature_names" not in bundle:
             raise ValueError("Invalid model bundle: 'model' and 'feature_names' are required.")
@@ -36,8 +37,23 @@ class SignalPredictor:
         self.model = bundle["model"]
         self.feature_names: list[str] = list(bundle["feature_names"])
         self.model_version = str(bundle.get("model_version", "unknown"))
-        self.buy_threshold = float(buy_threshold)
-        self.sell_threshold = float(sell_threshold)
+        # Explicit arguments win; otherwise use thresholds swept at training
+        # time and stored in the bundle; legacy bundles fall back to 0.60.
+        self.buy_threshold = float(
+            buy_threshold
+            if buy_threshold is not None
+            else bundle.get("buy_threshold", 0.60)
+        )
+        self.sell_threshold = float(
+            sell_threshold
+            if sell_threshold is not None
+            else bundle.get("sell_threshold", 0.60)
+        )
+        self.prob_margin = float(
+            prob_margin
+            if prob_margin is not None
+            else bundle.get("prob_margin", 0.0)
+        )
 
     def predict_latest(self, feature_df: pd.DataFrame) -> PredictionResult:
         if feature_df.empty:
@@ -63,9 +79,17 @@ class SignalPredictor:
         p_buy = round(float(proba[LABEL_BUY]), 6)
         p_sell = round(float(proba[LABEL_SELL]), 6)
 
-        if p_buy >= self.buy_threshold and p_buy > p_sell:
+        if (
+            p_buy >= self.buy_threshold
+            and p_buy > p_sell
+            and (p_buy - p_hold) >= self.prob_margin
+        ):
             final_signal = "BUY"
-        elif p_sell >= self.sell_threshold and p_sell > p_buy:
+        elif (
+            p_sell >= self.sell_threshold
+            and p_sell > p_buy
+            and (p_sell - p_hold) >= self.prob_margin
+        ):
             final_signal = "SELL"
         else:
             final_signal = "HOLD"

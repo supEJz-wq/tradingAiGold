@@ -12,8 +12,10 @@ from app.schemas.demo_trading import (
     DemoTradeResponse,
     DemoTradingStatusResponse,
     ExecuteSignalRequest,
+    NewsModeRequest,
     OpenPositionResponse,
     ReconcileResponse,
+    SecondBrainToggleRequest,
 )
 from app.services.execution.service import DemoExecutionService
 from trading.execution.mt5_demo_adapter import (
@@ -27,7 +29,10 @@ router = APIRouter(prefix="/demo-trading", tags=["Demo Trading"])
 
 def get_demo_adapter() -> MT5DemoExecutionAdapter:
     settings = get_settings()
-    return MT5DemoExecutionAdapter(terminal_path=settings.mt5_terminal_path)
+    return MT5DemoExecutionAdapter(
+        terminal_path=settings.mt5_terminal_path,
+        broker_utc_offset_hours=settings.mt5_broker_utc_offset_hours,
+    )
 
 
 def _to_trade_response(row: DemoTrade) -> DemoTradeResponse:
@@ -83,6 +88,31 @@ def toggle_auto_trading(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return DemoTradingStatusResponse(**data)
+
+
+@router.post("/second-brain", response_model=DemoTradingStatusResponse)
+def toggle_second_brain_learning(
+    request: SecondBrainToggleRequest,
+    db: Session = Depends(get_db),
+    adapter: MT5DemoExecutionAdapter = Depends(get_demo_adapter),
+) -> DemoTradingStatusResponse:
+    service = DemoExecutionService(db=db, adapter=adapter)
+    data = service.set_second_brain_learning(enabled=request.enabled)
+    return DemoTradingStatusResponse(**data)
+
+
+@router.post("/news-mode", response_model=DemoTradingStatusResponse)
+def set_news_trading_mode(
+    request: NewsModeRequest,
+    db: Session = Depends(get_db),
+    adapter: MT5DemoExecutionAdapter = Depends(get_demo_adapter),
+) -> DemoTradingStatusResponse:
+    service = DemoExecutionService(db=db, adapter=adapter)
+    try:
+        data = service.set_news_trading_mode(mode=request.mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return DemoTradingStatusResponse(**data)
 
 

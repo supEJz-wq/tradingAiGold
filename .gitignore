@@ -50,6 +50,7 @@ npm-debug.log*
 storage/logs/*.log
 storage/raw/*
 storage/processed/*
+storage/external/*
 storage/models/*
 !storage/logs/.gitkeep
 !storage/models/.gitkeep

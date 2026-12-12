@@ -11,7 +11,7 @@ from app.api.demo_trading import get_demo_adapter
 from app.database.session import engine, get_db
 from app.main import app
 from app.models.signals import TradingSignal
-from app.models.system import SystemLog
+from app.models.system import AppSetting, SystemLog
 from app.services.execution.service import DemoExecutionService
 from app.services.market_data.ingestion import MarketDataIngestionService
 from app.services.mt5.client import AccountSummary, SymbolSpec
@@ -29,6 +29,15 @@ from trading.execution.mt5_demo_adapter import (
     DemoAccountRequiredError,
     MT5DisconnectedError,
 )
+
+
+def _reset_runtime_trading_state(db: Session) -> None:
+    """Isolate tests from live runtime state left in the shared GoldAI_DB."""
+    for key in ("trading.auto_enabled", "demo.peak_equity", "demo.daily_starting_equity"):
+        row = db.scalar(select(AppSetting).where(AppSetting.SettingKey == key))
+        if row is not None:
+            db.delete(row)
+    db.flush()
 
 
 class _FakeDemoAdapter:
@@ -171,6 +180,7 @@ def test_p9_tc04_to_tc07_demo_trading_execution_reconcile_close_and_recovery(tmp
     connection = engine.connect()
     transaction = connection.begin()
     db = Session(bind=connection, join_transaction_mode="create_savepoint")
+    _reset_runtime_trading_state(db)
     eval_now = datetime(2026, 2, 4, 8, 5, 0)
     fake_adapter = _FakeDemoAdapter(eval_now=eval_now)
 
@@ -382,6 +392,7 @@ def test_p9_tc09_and_tc10_monitor_auto_execution_and_live_account_auto_halt(tmp_
     connection = engine.connect()
     transaction = connection.begin()
     db = Session(bind=connection, join_transaction_mode="create_savepoint")
+    _reset_runtime_trading_state(db)
     start = datetime(2026, 2, 1, 0, 0)
     # 320 M15 bars -> last bar opens at start + 319*15m, closes at start + 320*15m (Wed 08:00 UTC)
     fresh_now = start + timedelta(minutes=15 * 320 + 2)

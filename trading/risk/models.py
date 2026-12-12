@@ -8,6 +8,7 @@ class RiskConfig:
 
     max_risk_per_trade_pct: float = 0.0025
     max_concurrent_positions: int = 1
+    max_trades_per_day: int = 20
     daily_loss_cutoff_pct: float = 0.01
     max_drawdown_cutoff_pct: float = 0.05
     max_spread_points: int = 60
@@ -15,6 +16,14 @@ class RiskConfig:
     min_sl_points: float = 50.0
     max_sl_points: float = 3000.0
     min_tp_points: float = 50.0
+    # Entry must not drift more than this fraction of ATR from the signal
+    # reference price (stale/late fills after a fast move are chased risk).
+    max_entry_drift_atr: float = 0.35
+    # Spread cost expressed in ATR units; dead-market spreads that are huge
+    # relative to volatility destroy expectancy even when nominally small.
+    max_spread_atr_ratio: float = 0.20
+    # Minimum minutes between filled trades on the same symbol (16 M15 bars).
+    cooldown_minutes: int = 240
     stop_loss_mandatory: bool = True
     take_profit_mandatory: bool = True
     martingale_enabled: bool = False
@@ -26,6 +35,8 @@ class RiskConfig:
             raise ValueError("max_risk_per_trade_pct must be within (0.0, 0.01].")
         if not (1 <= self.max_concurrent_positions <= 3):
             raise ValueError("max_concurrent_positions must be between 1 and 3.")
+        if not (1 <= self.max_trades_per_day <= 200):
+            raise ValueError("max_trades_per_day must be between 1 and 200.")
         if not (0.0 < self.daily_loss_cutoff_pct <= 0.05):
             raise ValueError("daily_loss_cutoff_pct must be within (0.0, 0.05].")
         if not (0.0 < self.max_drawdown_cutoff_pct <= 0.20):
@@ -38,6 +49,12 @@ class RiskConfig:
             raise ValueError("Invalid min_sl_points / max_sl_points bounds.")
         if self.min_tp_points <= 0.0:
             raise ValueError("min_tp_points must be > 0.")
+        if not (0.0 < self.max_entry_drift_atr <= 2.0):
+            raise ValueError("max_entry_drift_atr must be within (0.0, 2.0].")
+        if not (0.0 < self.max_spread_atr_ratio <= 1.0):
+            raise ValueError("max_spread_atr_ratio must be within (0.0, 1.0].")
+        if not (0 <= self.cooldown_minutes <= 1440):
+            raise ValueError("cooldown_minutes must be within [0, 1440].")
         if not self.stop_loss_mandatory:
             raise ValueError("Stop-loss is mandatory and cannot be disabled.")
         if not self.take_profit_mandatory:
@@ -64,6 +81,9 @@ class TradeProposal:
     model_active: bool = False
     signal_eligible: bool = True
     requested_lot_size: float | None = None
+    # Signal-time reference price + ATR at signal time, for drift gating.
+    reference_price: float | None = None
+    atr_value: float | None = None
 
 
 @dataclass(frozen=True)
@@ -74,6 +94,8 @@ class AccountRiskState:
     peak_equity: float
     daily_starting_equity: float
     open_positions_count: int = 0
+    trades_today: int = 0
+    last_trade_at_utc: datetime | None = None
     emergency_stop_active: bool = False
     emergency_stop_reason: str | None = None
 
@@ -89,6 +111,7 @@ class MarketRiskState:
     min_lot: float = 0.01
     max_lot: float = 100.0
     lot_step: float = 0.01
+    atr_value: float | None = None
 
 
 @dataclass(frozen=True)

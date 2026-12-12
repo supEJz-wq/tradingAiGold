@@ -9,6 +9,8 @@ from app.schemas.signals import (
     MonitorStatusResponse,
     SignalEvaluateRequest,
     SignalEvaluateResponse,
+    SignalsSecondBrainStatusResponse,
+    SignalsSecondBrainToggleRequest,
     TradingSignalResponse,
 )
 from app.services.signals.monitor import signal_monitor
@@ -101,6 +103,23 @@ def start_monitor(request: MonitorStartRequest) -> MonitorStatusResponse:
 @router.post("/monitor/stop", response_model=MonitorStatusResponse)
 def stop_monitor() -> MonitorStatusResponse:
     return MonitorStatusResponse(**signal_monitor.stop())
+
+
+@router.get("/second-brain", response_model=SignalsSecondBrainStatusResponse)
+def get_signals_second_brain_status(
+    db: Session = Depends(get_db),
+) -> SignalsSecondBrainStatusResponse:
+    return SignalsSecondBrainStatusResponse(**SignalEngineService(db=db).get_second_brain_status())
+
+
+@router.post("/second-brain", response_model=SignalsSecondBrainStatusResponse)
+def set_signals_second_brain_status(
+    request: SignalsSecondBrainToggleRequest,
+    db: Session = Depends(get_db),
+) -> SignalsSecondBrainStatusResponse:
+    return SignalsSecondBrainStatusResponse(
+        **SignalEngineService(db=db).set_second_brain_enabled(request.enabled)
+    )
 
 
 @router.get("", response_model=list[TradingSignalResponse])

@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 class RiskConfigSchema(BaseModel):
     max_risk_per_trade_pct: float = Field(default=0.0025, gt=0.0, le=0.01)
     max_concurrent_positions: int = Field(default=1, ge=1, le=3)
+    max_trades_per_day: int = Field(default=20, ge=1, le=200)
     daily_loss_cutoff_pct: float = Field(default=0.01, gt=0.0, le=0.05)
     max_drawdown_cutoff_pct: float = Field(default=0.05, gt=0.0, le=0.20)
     max_spread_points: int = Field(default=60, ge=0, le=500)

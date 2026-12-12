@@ -53,5 +53,14 @@ def add_market_structure(
         vol_ratio > 1.25, 1, np.where(vol_ratio < 0.75, -1, 0)
     )
 
+    # Cyclical time encodings (smooth alternative to the coarse session flags)
+    ts = pd.to_datetime(out["open_time_utc"])
+    hour_angle = 2.0 * np.pi * ts.dt.hour.to_numpy(dtype=float) / 24.0
+    dow_angle = 2.0 * np.pi * ts.dt.dayofweek.to_numpy(dtype=float) / 7.0
+    out["hour_sin"] = np.sin(hour_angle)
+    out["hour_cos"] = np.cos(hour_angle)
+    out["dow_sin"] = np.sin(dow_angle)
+    out["dow_cos"] = np.cos(dow_angle)
+
     return out
 

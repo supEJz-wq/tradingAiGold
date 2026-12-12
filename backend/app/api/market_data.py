@@ -1,7 +1,16 @@
+import asyncio
 import logging
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    Query,
+    WebSocket,
+    WebSocketDisconnect,
+    status,
+)
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -64,6 +73,50 @@ def get_mt5_status() -> MT5StatusResponse:
     except MT5ConnectionError as exc:
         logger.info("MT5 terminal unavailable: %s", exc)
         return MT5StatusResponse(connected=False, is_demo=False, detail=str(exc))
+    finally:
+        client.shutdown()
+
+
+@router.websocket("/stream")
+async def stream_live_candles(
+    websocket: WebSocket,
+    timeframe: TimeframeLiteral = "M15",
+    interval_seconds: float = Query(2.0, ge=1.0, le=60.0),
+) -> None:
+    """Push the latest (forming) XAU/USD candle from the MT5 terminal buffer."""
+    await websocket.accept()
+    settings = get_settings()
+    client = MT5Client()
+    try:
+        account = await asyncio.to_thread(client.connect)
+        spec = await asyncio.to_thread(client.resolve_symbol, settings.mt5_symbol_hint)
+        await websocket.send_json(
+            {
+                "type": "status",
+                "connected": True,
+                "is_demo": account.is_demo,
+                "server": account.server,
+                "symbol": spec.symbol_name,
+                "timeframe": timeframe,
+            }
+        )
+        while True:
+            bars = await asyncio.to_thread(
+                client.fetch_live_bars, spec.symbol_name, timeframe, 2
+            )
+            if bars:
+                latest = dict(bars[-1])
+                latest["open_time_utc"] = latest["open_time_utc"].isoformat()
+                await websocket.send_json({"type": "candle", "candle": latest})
+            await asyncio.sleep(interval_seconds)
+    except (MT5ConnectionError, DemoAccountRequiredError, SymbolResolutionError) as exc:
+        logger.info("Live candle stream unavailable: %s", exc)
+        try:
+            await websocket.send_json({"type": "error", "detail": str(exc)})
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+    except (WebSocketDisconnect, RuntimeError):
+        pass
     finally:
         client.shutdown()
 

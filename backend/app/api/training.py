@@ -64,6 +64,7 @@ def _background_train(req: TrainingStartRequest) -> None:
             tp_atr_mult=req.tp_atr_mult,
             sl_atr_mult=req.sl_atr_mult,
             hyperparameters=req.hyperparameters,
+            refit_on_all=req.refit_on_all,
         )
     except Exception as exc:
         logger.exception("Background training failed: %s", exc)

@@ -25,8 +25,15 @@ class BacktestConfig:
     commission_per_lot: float = 7.0
     spread_multiplier: float = 1.0
     slippage_multiplier: float = 1.0
-    buy_threshold: float = 0.50
-    sell_threshold: float = 0.50
+    buy_threshold: float = 0.60
+    sell_threshold: float = 0.60
+    # Trailing stop distance in multiples of the initial SL distance. When set,
+    # the stop only ever tightens (at bar close, from that bar's extreme) to
+    # best_price - trailing_stop_r * initial_sl_dist for longs (mirror for shorts).
+    trailing_stop_r: float | None = None
+    # Bars to wait after a trade exits before a new signal may be queued
+    # (mirrors the live risk-engine cooldown; 0 disables).
+    cooldown_bars: int = 0
 
 
 @dataclass(frozen=True)

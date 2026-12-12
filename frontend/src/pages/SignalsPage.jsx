@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { BrainCircuit, Play, Radio, Square } from 'lucide-react'
 import MetricCard from '../components/MetricCard'
 import { EmptyState, ErrorBanner, LoadingState } from '../components/StatePanels'
@@ -9,7 +10,9 @@ import {
   getSignalForwardReport,
   getSignalMonitorStatus,
   getSignals,
+  getSignalsSecondBrain,
   getSymbols,
+  setSignalsSecondBrain,
   startSignalMonitor,
   stopSignalMonitor,
 } from '../services/api'
@@ -46,19 +49,27 @@ export default function SignalsPage() {
   const [signals, setSignals] = useState([])
   const [report, setReport] = useState(null)
   const [monitor, setMonitor] = useState({ running: false, cycles_completed: 0 })
+  const [brainStatus, setBrainStatus] = useState({
+    enabled: false,
+    win_strategy_count: 0,
+    best_expectancy_r: null,
+    matching_win_strategies: [],
+  })
 
   const loadData = useCallback(async (symId) => {
     setLoading(true)
     setError(null)
     try {
-      const [symList, models, monStatus] = await Promise.all([
+      const [symList, models, monStatus, sbStatus] = await Promise.all([
         getSymbols(),
         getModels(50),
         getSignalMonitorStatus(),
+        getSignalsSecondBrain().catch(() => null),
       ])
       setSymbols(symList)
       setActiveModel(models.find((m) => m.is_active) || null)
       setMonitor(monStatus)
+      if (sbStatus) setBrainStatus(sbStatus)
 
       const targetSymId = symId || symList[0]?.symbol_id || null
       if (targetSymId) {
@@ -111,6 +122,22 @@ export default function SignalsPage() {
         ? await stopSignalMonitor()
         : await startSignalMonitor({ symbol_id: Number(selectedSymbolId), poll_interval_seconds: 60 })
       setMonitor(updated)
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  const handleToggleSecondBrain = async () => {
+    setError(null)
+    setNotice(null)
+    try {
+      const updated = await setSignalsSecondBrain(!brainStatus.enabled)
+      setBrainStatus(updated)
+      setNotice(
+        updated.enabled
+          ? `Second Brain signal filter ON (${updated.win_strategy_count} proven WIN strategies active).`
+          : 'Second Brain signal filter OFF.',
+      )
     } catch (err) {
       setError(err.message)
     }
@@ -188,6 +215,46 @@ export default function SignalsPage() {
         <LoadingState message="Loading AI signal state..." />
       ) : (
         <div className="space-y-6">
+          <div className="rounded-lg border border-indigo-500/30 bg-indigo-950/20 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <BrainCircuit className="h-4 w-4 text-indigo-400" />
+                <span className="text-xs font-medium text-neutral-100">
+                  Use Second Brain Strategies
+                </span>
+                <StatusBadge
+                  variant={brainStatus.enabled ? 'ok' : 'neutral'}
+                  label={brainStatus.enabled ? 'BRAIN ON' : 'OFF'}
+                />
+                <span className="text-[11px] text-neutral-400">
+                  {brainStatus.win_strategy_count} proven WIN strategies
+                  {brainStatus.best_expectancy_r != null
+                    ? ` · best ${Number(brainStatus.best_expectancy_r).toFixed(2)}R`
+                    : ''}
+                </span>
+              </div>
+              <Link
+                to="/second-brain"
+                className="text-[11px] text-indigo-300 hover:text-indigo-200 hover:underline"
+              >
+                Open Second Brain →
+              </Link>
+            </div>
+            <p className="mt-1.5 text-[11px] text-neutral-400">
+              When enabled, BUY/SELL signals must match at least one proven WIN strategy in your
+              Second Brain (blocking unconfirmed setups to improve signal quality).
+            </p>
+            <label className="mt-2 inline-flex cursor-pointer items-center gap-2 text-xs text-neutral-200">
+              <input
+                type="checkbox"
+                checked={Boolean(brainStatus.enabled)}
+                onChange={handleToggleSecondBrain}
+                className="rounded border-neutral-700 bg-neutral-900 accent-indigo-500"
+              />
+              Require Second Brain WIN confirmation for signals
+            </label>
+          </div>
+
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <MetricCard
               label="Active Approved Model"

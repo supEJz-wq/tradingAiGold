@@ -1,11 +1,22 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
+
+NewsTradingMode = Literal["OFF", "BLACKOUT_ONLY", "CONFLUENCE_ONLY", "BIAS_STRICT"]
 
 
 class AutoTradingToggleRequest(BaseModel):
     enabled: bool
     confirm_demo_only: bool = False
+
+
+class SecondBrainToggleRequest(BaseModel):
+    enabled: bool
+
+
+class NewsModeRequest(BaseModel):
+    mode: NewsTradingMode
 
 
 class DemoTradingStatusResponse(BaseModel):
@@ -17,6 +28,8 @@ class DemoTradingStatusResponse(BaseModel):
     equity: float | None = None
     open_positions_count: int = 0
     auto_trading_enabled: bool
+    second_brain_learning_enabled: bool = False
+    news_trading_mode: str = "OFF"
     emergency_stop_active: bool
     emergency_stop_reason: str | None = None
     detail: str | None = None

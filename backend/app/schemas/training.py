@@ -16,6 +16,7 @@ class TrainingStartRequest(BaseModel):
     tp_atr_mult: float = Field(default=1.5, gt=0.2, le=5.0)
     sl_atr_mult: float = Field(default=1.0, gt=0.2, le=5.0)
     hyperparameters: dict[str, Any] = Field(default_factory=dict)
+    refit_on_all: bool = False
 
 
 class TrainingSessionResponse(BaseModel):

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { useOutletContext } from 'react-router-dom'
-import { OctagonAlert, Play, Power, RefreshCw, RotateCcw, XCircle } from 'lucide-react'
+import { Link, useOutletContext } from 'react-router-dom'
+import { BrainCircuit, Newspaper, OctagonAlert, Play, Power, RefreshCw, RotateCcw, XCircle } from 'lucide-react'
 import MetricCard from '../components/MetricCard'
 import { EmptyState, ErrorBanner, LoadingState } from '../components/StatePanels'
 import StatusBadge from '../components/StatusBadge'
@@ -17,6 +17,8 @@ import {
   reconcileDemoPositions,
   resetEmergencyStop,
   setDemoAutoTrading,
+  setDemoNewsMode,
+  setDemoSecondBrain,
   triggerEmergencyStop,
 } from '../services/api'
 
@@ -195,8 +197,46 @@ export default function DemoTradingPage() {
     }
   }
 
+  const handleToggleSecondBrain = async () => {
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const targetEnabled = !demoStatus?.second_brain_learning_enabled
+      const updated = await setDemoSecondBrain(targetEnabled)
+      setDemoStatus(updated)
+      setNotice(
+        updated.second_brain_learning_enabled
+          ? 'Second Brain memory ON — closed winning demo trades will automatically be saved as experience.'
+          : 'Second Brain memory OFF — demo trades will no longer auto-sync to the Second Brain.',
+      )
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleChangeNewsMode = async (e) => {
+    const nextMode = e.target.value
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const updated = await setDemoNewsMode(nextMode)
+      setDemoStatus(updated)
+      setNotice(`News trading gate set to ${updated.news_trading_mode}.`)
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const isStopActive = Boolean(stopState?.active)
   const autoEnabled = Boolean(demoStatus?.auto_trading_enabled)
+  const secondBrainEnabled = Boolean(demoStatus?.second_brain_learning_enabled)
+  const newsMode = demoStatus?.news_trading_mode || 'OFF'
 
   return (
     <div className="space-y-6">
@@ -412,6 +452,83 @@ export default function DemoTradingPage() {
               {latestSignal.risk_eligible ? 'Risk Eligible' : latestSignal.eligibility_note || 'Ineligible'}
             </div>
           )}
+
+          <div className="rounded-lg border border-indigo-500/30 bg-indigo-950/20 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <BrainCircuit className="h-4 w-4 text-indigo-400" />
+                <span className="text-xs font-medium text-neutral-100">
+                  Use Second Brain Memory
+                </span>
+                <StatusBadge
+                  variant={secondBrainEnabled ? 'ok' : 'neutral'}
+                  label={secondBrainEnabled ? 'RECORDING ON' : 'OFF'}
+                />
+              </div>
+              <Link
+                to="/second-brain"
+                className="text-[11px] text-indigo-300 hover:text-indigo-200 hover:underline"
+              >
+                Open Second Brain →
+              </Link>
+            </div>
+            <p className="mt-1.5 text-[11px] leading-relaxed text-neutral-400">
+              Automatically records closed demo trades into the Second Brain graph so winning trades
+              build memory and models earn real forward win-rate evidence (WIN at ≥30 trades,
+              expectancy &gt; 0R, PF ≥ 1.0).
+            </p>
+            <div className="mt-2.5 flex items-center justify-between gap-2">
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-neutral-200">
+                <input
+                  type="checkbox"
+                  checked={secondBrainEnabled}
+                  disabled={busy}
+                  onChange={handleToggleSecondBrain}
+                  className="rounded border-neutral-700 bg-neutral-900 accent-indigo-500"
+                />
+                Use Second Brain for auto trading experience
+              </label>
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-amber-500/25 bg-amber-950/10 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Newspaper className="h-4 w-4 text-amber-400" />
+                <span className="text-xs font-medium text-neutral-100">
+                  News Trading Gate
+                </span>
+                <StatusBadge
+                  variant={newsMode === 'OFF' ? 'neutral' : 'gold'}
+                  label={newsMode}
+                />
+              </div>
+              <Link
+                to="/news"
+                className="text-[11px] text-amber-300 hover:text-amber-200 hover:underline"
+              >
+                Open News Bias →
+              </Link>
+            </div>
+            <p className="mt-1.5 text-[11px] leading-relaxed text-neutral-400">
+              Controls how XAU/USD news bias gates automatic demo execution. Off by default (shadow
+              logging only).
+            </p>
+            <div className="mt-2">
+              <select
+                aria-label="News Trading Gate mode"
+                value={newsMode}
+                disabled={busy}
+                onChange={handleChangeNewsMode}
+                className="w-full rounded border border-neutral-800 bg-[#0B0E14] px-2.5 py-1.5 text-xs text-neutral-200 outline-none focus:border-amber-500/60"
+              >
+                <option value="OFF">OFF — Log news only (no blocking)</option>
+                <option value="BLACKOUT_ONLY">BLACKOUT_ONLY — Skip ±30m around HIGH events</option>
+                <option value="CONFLUENCE_ONLY">CONFLUENCE_ONLY — Skip signals conflicting with news bias</option>
+                <option value="BIAS_STRICT">BIAS_STRICT — Execute only when news bias matches signal</option>
+              </select>
+            </div>
+          </div>
         </div>
       </div>
 

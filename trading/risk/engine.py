@@ -152,6 +152,19 @@ class RiskEngine:
                 )
             )
 
+        # 9b. Daily trade budget
+        if account.trades_today >= cfg.max_trades_per_day:
+            violations.append(
+                RiskViolation(
+                    rule_code="MAX_TRADES_PER_DAY_REACHED",
+                    message=(
+                        f"Trades today ({account.trades_today}) reached limit "
+                        f"({cfg.max_trades_per_day})."
+                    ),
+                    severity="WARNING",
+                )
+            )
+
         # 10. Daily loss cutoff
         if account.equity <= 0.0 or account.daily_starting_equity <= 0.0:
             violations.append(
@@ -264,6 +277,58 @@ class RiskEngine:
                 )
             else:
                 sl_valid = True
+
+        # 13b. Entry drift vs signal reference price (late/chased fills)
+        if (
+            proposal.reference_price is not None
+            and proposal.reference_price > 0.0
+            and proposal.atr_value is not None
+            and proposal.atr_value > 0.0
+            and proposal.entry_price > 0.0
+        ):
+            drift_atr = abs(proposal.entry_price - proposal.reference_price) / proposal.atr_value
+            if drift_atr > cfg.max_entry_drift_atr:
+                violations.append(
+                    RiskViolation(
+                        rule_code="ENTRY_DRIFT_TOO_HIGH",
+                        message=(
+                            f"Entry drift {drift_atr:.2f}xATR exceeds "
+                            f"{cfg.max_entry_drift_atr}xATR limit "
+                            f"(reference {proposal.reference_price}, entry {proposal.entry_price})."
+                        ),
+                        severity="CRITICAL",
+                    )
+                )
+
+        # 13c. Spread cost in ATR terms (dead-market protection)
+        if market.atr_value is not None and market.atr_value > 0.0 and market.point_size > 0.0:
+            spread_atr_ratio = (market.spread_points * market.point_size) / market.atr_value
+            if spread_atr_ratio > cfg.max_spread_atr_ratio:
+                violations.append(
+                    RiskViolation(
+                        rule_code="SPREAD_TOO_HIGH_IN_ATR_TERMS",
+                        message=(
+                            f"Spread {spread_atr_ratio:.3f}xATR exceeds "
+                            f"{cfg.max_spread_atr_ratio}xATR limit."
+                        ),
+                        severity="WARNING",
+                    )
+                )
+
+        # 13d. Cooldown since last filled trade (avoid correlated re-entries)
+        if cfg.cooldown_minutes > 0 and account.last_trade_at_utc is not None:
+            elapsed_min = (market.now_utc - account.last_trade_at_utc).total_seconds() / 60.0
+            if 0.0 <= elapsed_min < cfg.cooldown_minutes:
+                violations.append(
+                    RiskViolation(
+                        rule_code="COOLDOWN_ACTIVE",
+                        message=(
+                            f"Only {elapsed_min:.0f}m since last filled trade; "
+                            f"cooldown is {cfg.cooldown_minutes}m."
+                        ),
+                        severity="WARNING",
+                    )
+                )
 
         # 14. Position sizing & risk cap
         approved_lots: float | None = None

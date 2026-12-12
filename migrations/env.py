@@ -10,8 +10,10 @@ from app.database.base import Base
 for _model_module in (
     "app.models.ai",
     "app.models.backtesting",
+    "app.models.brain",
     "app.models.demo_trading",
     "app.models.market_data",
+    "app.models.news",
     "app.models.risk",
     "app.models.signals",
     "app.models.system",

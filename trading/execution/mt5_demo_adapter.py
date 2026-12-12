@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
 import MetaTrader5 as mt5
@@ -46,9 +46,16 @@ class DemoExecutionAdapterProtocol(Protocol):
 class MT5DemoExecutionAdapter:
     """Strictly demo-account-only MT5 order and position execution adapter."""
 
-    def __init__(self, terminal_path: str = "", mt5_module: Any = mt5) -> None:
+    def __init__(
+        self,
+        terminal_path: str = "",
+        mt5_module: Any = mt5,
+        broker_utc_offset_hours: int = 0,
+    ) -> None:
         self.terminal_path = terminal_path
         self._mt5 = mt5_module
+        # MT5 timestamps are broker server time; convert them to real UTC.
+        self.broker_utc_offset_hours = broker_utc_offset_hours
 
     def _ensure_demo_session(self) -> Any:
         ok = (
@@ -114,8 +121,9 @@ class MT5DemoExecutionAdapter:
             bid = float(tick.bid)
             ask = float(tick.ask)
             spread_pts = round((ask - bid) / point)
-            quote_ts = datetime.fromtimestamp(int(tick.time), tz=timezone.utc).replace(
-                tzinfo=None
+            quote_ts = (
+                datetime.fromtimestamp(int(tick.time), tz=timezone.utc).replace(tzinfo=None)
+                - timedelta(hours=self.broker_utc_offset_hours)
             )
             return LiveQuote(
                 symbol_name=symbol_name,

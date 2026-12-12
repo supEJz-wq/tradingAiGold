@@ -21,8 +21,11 @@ class BacktestRunRequest(BaseModel):
     default_spread_points: int = Field(default=20, ge=0, le=1000)
     slippage_points: float = Field(default=5.0, ge=0.0, le=500.0)
     commission_per_lot: float = Field(default=7.0, ge=0.0, le=200.0)
-    buy_threshold: float = Field(default=0.50, ge=0.1, le=0.99)
-    sell_threshold: float = Field(default=0.50, ge=0.1, le=0.99)
+    # None = use the thresholds swept at training time and stored in the bundle.
+    buy_threshold: float | None = Field(default=None, ge=0.1, le=0.99)
+    sell_threshold: float | None = Field(default=None, ge=0.1, le=0.99)
+    trailing_stop_r: float | None = Field(default=None, ge=0.1, le=5.0)
+    cooldown_bars: int = Field(default=16, ge=0, le=500)
 
 
 class CostSensitivityRequest(BacktestRunRequest):

@@ -47,15 +47,30 @@ class ModelBundleStrategy:
     def __init__(
         self,
         bundle: dict[str, Any],
-        buy_threshold: float = 0.50,
-        sell_threshold: float = 0.50,
+        buy_threshold: float | None = None,
+        sell_threshold: float | None = None,
+        prob_margin: float | None = None,
         name: str | None = None,
     ) -> None:
         self.bundle = bundle
         self.model = bundle["model"]
         self.feature_names: list[str] = list(bundle["feature_names"])
-        self.buy_threshold = float(buy_threshold)
-        self.sell_threshold = float(sell_threshold)
+        # Explicit arguments win; otherwise bundle-swept thresholds (0.60 legacy).
+        self.buy_threshold = float(
+            buy_threshold
+            if buy_threshold is not None
+            else bundle.get("buy_threshold", 0.60)
+        )
+        self.sell_threshold = float(
+            sell_threshold
+            if sell_threshold is not None
+            else bundle.get("sell_threshold", 0.60)
+        )
+        self.prob_margin = float(
+            prob_margin
+            if prob_margin is not None
+            else bundle.get("prob_margin", 0.0)
+        )
         self.name = name or str(bundle.get("model_version", "model_bundle"))
 
     def generate_signals(self, feature_df: pd.DataFrame) -> np.ndarray:
@@ -69,8 +84,17 @@ class ModelBundleStrategy:
         p_buy = proba[:, LABEL_BUY]
         p_sell = proba[:, LABEL_SELL]
 
-        buy_mask = (p_buy >= self.buy_threshold) & (p_buy > p_sell)
-        sell_mask = (p_sell >= self.sell_threshold) & (p_sell > p_buy)
+        p_hold = proba[:, LABEL_HOLD]
+        buy_mask = (
+            (p_buy >= self.buy_threshold)
+            & (p_buy > p_sell)
+            & ((p_buy - p_hold) >= self.prob_margin)
+        )
+        sell_mask = (
+            (p_sell >= self.sell_threshold)
+            & (p_sell > p_buy)
+            & ((p_sell - p_hold) >= self.prob_margin)
+        )
 
         signals[buy_mask] = LABEL_BUY
         signals[sell_mask] = LABEL_SELL

@@ -66,6 +66,38 @@ def test_valid_demo_proposal_is_approved_with_capped_lot_size():
     assert decision.violations == []
 
 
+def test_daily_trade_budget_and_concurrency_limits():
+    cfg = RiskConfig(max_concurrent_positions=3, max_trades_per_day=5)
+
+    # Two open positions are fine when the cap is 3.
+    decision = RiskEngine(config=cfg).validate_trade(
+        _valid_proposal(),
+        replace(_valid_account(), open_positions_count=2, trades_today=4),
+        _valid_market(),
+    )
+    assert decision.approved is True
+
+    # Hitting the concurrency cap blocks the trade.
+    decision = RiskEngine(config=cfg).validate_trade(
+        _valid_proposal(),
+        replace(_valid_account(), open_positions_count=3),
+        _valid_market(),
+    )
+    codes = {v.rule_code for v in decision.violations}
+    assert decision.approved is False
+    assert "MAX_CONCURRENT_POSITIONS" in codes
+
+    # Hitting the daily trade budget blocks the trade too.
+    decision = RiskEngine(config=cfg).validate_trade(
+        _valid_proposal(),
+        replace(_valid_account(), trades_today=5),
+        _valid_market(),
+    )
+    codes = {v.rule_code for v in decision.violations}
+    assert decision.approved is False
+    assert "MAX_TRADES_PER_DAY_REACHED" in codes
+
+
 def test_unsafe_risk_config_flags_cannot_be_enabled():
     with pytest.raises(ValueError, match="Live-account"):
         RiskConfig(live_trading_enabled=True)

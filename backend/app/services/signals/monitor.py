@@ -29,8 +29,8 @@ class SignalMonitor:
         self._symbol_id: int | None = None
         self._poll_interval_seconds = 60
         self._sync_from_mt5 = False
-        self._buy_threshold = 0.50
-        self._sell_threshold = 0.50
+        self._buy_threshold: float | None = None
+        self._sell_threshold: float | None = None
         self._last_run_utc: datetime | None = None
         self._last_error: str | None = None
         self._cycles_completed = 0
@@ -42,8 +42,8 @@ class SignalMonitor:
         symbol_id: int,
         poll_interval_seconds: int = 60,
         sync_from_mt5: bool = False,
-        buy_threshold: float = 0.50,
-        sell_threshold: float = 0.50,
+        buy_threshold: float | None = None,
+        sell_threshold: float | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             if self._running and self._thread and self._thread.is_alive():
@@ -128,25 +128,39 @@ class SignalMonitor:
                 logger.warning("Skipping demo reconciliation while MT5 disconnected: %s", exc)
 
             if created and signal_row.RiskEligible and signal_row.FinalSignal in ("BUY", "SELL"):
-                self._auto_executions_attempted += 1
-                try:
-                    trade = exec_service.execute_signal(
-                        signal_id=signal_row.SignalID,
-                        require_auto_enabled=True,
-                        now_utc=now_utc,
+                news_allowed, news_reason = exec_service.evaluate_news_gate(
+                    signal_row.FinalSignal, now_utc=now_utc
+                )
+                if not news_allowed:
+                    logger.info(
+                        "Auto-execution skipped by news gate for signal %s: %s",
+                        signal_row.SignalID,
+                        news_reason,
                     )
-                    auto_trade_id = trade.DemoTradeID
-                    self._last_auto_trade_id = trade.DemoTradeID
-                except DemoAccountRequiredError as exc:
-                    risk_service.trigger_emergency_stop(
-                        "Auto-halted: non-demo MT5 account detected during demo execution."
-                    )
-                    self._last_error = str(exc)
-                    logger.critical("Auto-halted monitor on non-demo execution attempt: %s", exc)
-                except (ValueError, RuntimeError) as exc:
-                    logger.warning(
-                        "Auto-execution skipped for signal %s: %s", signal_row.SignalID, exc
-                    )
+                else:
+                    self._auto_executions_attempted += 1
+                    try:
+                        trade = exec_service.execute_signal(
+                            signal_id=signal_row.SignalID,
+                            require_auto_enabled=True,
+                            now_utc=now_utc,
+                        )
+                        auto_trade_id = trade.DemoTradeID
+                        self._last_auto_trade_id = trade.DemoTradeID
+                    except DemoAccountRequiredError as exc:
+                        risk_service.trigger_emergency_stop(
+                            "Auto-halted: non-demo MT5 account detected during demo execution."
+                        )
+                        self._last_error = str(exc)
+                        logger.critical(
+                            "Auto-halted monitor on non-demo execution attempt: %s", exc
+                        )
+                    except (ValueError, RuntimeError) as exc:
+                        logger.warning(
+                            "Auto-execution skipped for signal %s: %s",
+                            signal_row.SignalID,
+                            exc,
+                        )
 
         return {
             "signal_created": created,

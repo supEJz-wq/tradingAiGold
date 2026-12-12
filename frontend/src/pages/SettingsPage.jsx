@@ -43,6 +43,7 @@ export default function SettingsPage() {
         ...config,
         max_risk_per_trade_pct: Number(config.max_risk_per_trade_pct),
         max_concurrent_positions: Number(config.max_concurrent_positions),
+        max_trades_per_day: Number(config.max_trades_per_day),
         daily_loss_cutoff_pct: Number(config.daily_loss_cutoff_pct),
         max_drawdown_cutoff_pct: Number(config.max_drawdown_cutoff_pct),
         max_spread_points: Number(config.max_spread_points),
@@ -159,6 +160,20 @@ export default function SettingsPage() {
                 value={config.max_concurrent_positions}
                 onChange={(e) =>
                   setConfig({ ...config, max_concurrent_positions: e.target.value })
+                }
+                className="w-full rounded border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-neutral-100"
+              />
+            </label>
+
+            <label className="block text-xs">
+              <span className="mb-1 block text-neutral-400">Max Trades Per Day</span>
+              <input
+                type="number"
+                min="1"
+                max="200"
+                value={config.max_trades_per_day}
+                onChange={(e) =>
+                  setConfig({ ...config, max_trades_per_day: e.target.value })
                 }
                 className="w-full rounded border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-neutral-100"
               />

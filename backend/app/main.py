@@ -8,9 +8,11 @@ from fastapi.middleware.gzip import GZipMiddleware
 
 from app.api.analysis import router as analysis_router
 from app.api.backtesting import router as backtesting_router
+from app.api.brain import router as brain_router
 from app.api.demo_trading import router as demo_trading_router
 from app.api.health import router as health_router
 from app.api.market_data import router as market_data_router
+from app.api.news import router as news_router
 from app.api.risk import router as risk_router
 from app.api.signals import router as signals_router
 from app.api.training import router as training_router
@@ -61,6 +63,8 @@ app.include_router(backtesting_router, prefix="/api/v1")
 app.include_router(risk_router, prefix="/api/v1")
 app.include_router(signals_router, prefix="/api/v1")
 app.include_router(demo_trading_router, prefix="/api/v1")
+app.include_router(brain_router, prefix="/api/v1")
+app.include_router(news_router, prefix="/api/v1")
 
 # Phase 10 personal release: serve the built frontend from the same process.
 mount_frontend(app, Path(__file__).resolve().parents[2] / "frontend" / "dist")

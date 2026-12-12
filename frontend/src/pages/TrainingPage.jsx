@@ -11,6 +11,16 @@ import {
   startTraining,
 } from '../services/api'
 
+const fmtPct = (v) => (v != null ? `${(v * 100).toFixed(1)}%` : '—')
+
+// Breakeven win rate for the default TP 1.5R / SL 1.0R payoff is ~40%.
+const winRateClass = (v) => {
+  if (v == null) return 'text-neutral-200'
+  if (v >= 0.4) return 'text-emerald-300'
+  if (v >= 0.35) return 'text-amber-300'
+  return 'text-red-300'
+}
+
 export default function TrainingPage() {
   const [symbols, setSymbols] = useState([])
   const [sessions, setSessions] = useState([])
@@ -239,6 +249,13 @@ export default function TrainingPage() {
                       <th className="py-2 pr-3">Type / Scope</th>
                       <th className="py-2 pr-3">Test F1</th>
                       <th className="py-2 pr-3">Test Expectancy (R)</th>
+                      <th
+                        className="py-2 pr-3"
+                        title="Win rate / profit factor prefer thresholded test metrics (bundle-swept thresholds, matching live inference); older models without thresholded metrics fall back to argmax test metrics."
+                      >
+                        Test Win Rate
+                      </th>
+                      <th className="py-2 pr-3">Test PF</th>
                       <th className="py-2 pr-3">Status</th>
                       <th className="py-2 text-right">Manual Action</th>
                     </tr>
@@ -246,6 +263,9 @@ export default function TrainingPage() {
                   <tbody className="divide-y divide-neutral-800/60 tabular-nums">
                     {models.map((m) => {
                       const test = m.metrics?.test || {}
+                      const testThr = m.metrics?.test_thresholded || {}
+                      const winRate = testThr.win_rate ?? test.win_rate
+                      const profitFactor = testThr.profit_factor ?? test.profit_factor
                       return (
                         <tr key={m.model_id}>
                           <td className="py-2.5 pr-3 font-medium text-neutral-100">
@@ -259,6 +279,12 @@ export default function TrainingPage() {
                           </td>
                           <td className="py-2.5 pr-3 text-neutral-200">
                             {test.expectancy_r != null ? test.expectancy_r.toFixed(3) : '—'}
+                          </td>
+                          <td className={`py-2.5 pr-3 font-medium ${winRateClass(winRate)}`}>
+                            {fmtPct(winRate)}
+                          </td>
+                          <td className="py-2.5 pr-3 text-neutral-200">
+                            {profitFactor != null ? profitFactor.toFixed(2) : '—'}
                           </td>
                           <td className="py-2.5 pr-3">
                             <StatusBadge
@@ -297,6 +323,12 @@ export default function TrainingPage() {
                     })}
                   </tbody>
                 </table>
+                <p className="mt-2 text-[11px] text-neutral-500">
+                  Win rate / PF prefer thresholded test metrics (bundle-swept
+                  thresholds, matching live inference); older models fall back to
+                  argmax test metrics. Breakeven
+                  win rate ≈ 40% at TP 1.5R / SL 1.0R. Green ≥40%, amber ≥35%, red below.
+                </p>
               </div>
             )}
           </div>

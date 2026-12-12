@@ -27,6 +27,10 @@ from trading.risk.models import AccountRiskState, MarketRiskState, TradeProposal
 
 KEY_PEAK_EQUITY = "demo.peak_equity"
 KEY_DAILY_EQUITY = "demo.daily_starting_equity"
+KEY_SECOND_BRAIN_LEARNING = "demo.second_brain_learning_enabled"
+KEY_NEWS_TRADING_MODE = "demo.news_trading_mode"
+VALID_NEWS_MODES = ("OFF", "BLACKOUT_ONLY", "CONFLUENCE_ONLY", "BIAS_STRICT")
+NEWS_BLACKOUT_MINUTES = 30
 
 
 def _utc_now() -> datetime:
@@ -48,7 +52,8 @@ class DemoExecutionService:
         self.db = db
         settings = get_settings()
         self.adapter: DemoExecutionAdapterProtocol = adapter or MT5DemoExecutionAdapter(
-            terminal_path=settings.mt5_terminal_path
+            terminal_path=settings.mt5_terminal_path,
+            broker_utc_offset_hours=settings.mt5_broker_utc_offset_hours,
         )
         self.risk_service = RiskService(db=db)
 
@@ -199,8 +204,99 @@ class DemoExecutionService:
         self.db.commit()
         return self.get_status()
 
+    def is_second_brain_learning_enabled(self) -> bool:
+        val = self._get_setting(KEY_SECOND_BRAIN_LEARNING)
+        return (val or "").strip().lower() == "true"
+
+    def set_second_brain_learning(self, enabled: bool) -> dict[str, Any]:
+        self._upsert_setting(
+            KEY_SECOND_BRAIN_LEARNING,
+            "true" if enabled else "false",
+            "Auto-harvest closed demo trades into Second Brain memory",
+        )
+        self._log_system(
+            "INFO",
+            (
+                "Second Brain learning mode enabled for demo trading."
+                if enabled
+                else "Second Brain learning mode disabled for demo trading."
+            ),
+            {"enabled": enabled},
+        )
+        self.db.commit()
+        return self.get_status()
+
+    def get_news_trading_mode(self) -> str:
+        raw = (self._get_setting(KEY_NEWS_TRADING_MODE) or "OFF").strip().upper()
+        return raw if raw in VALID_NEWS_MODES else "OFF"
+
+    def set_news_trading_mode(self, mode: str) -> dict[str, Any]:
+        normalized = mode.strip().upper()
+        if normalized not in VALID_NEWS_MODES:
+            raise ValueError(f"Unsupported news trading mode: {mode}")
+        self._upsert_setting(
+            KEY_NEWS_TRADING_MODE,
+            normalized,
+            "News trading gate mode for automatic demo execution",
+        )
+        self._log_system(
+            "INFO",
+            f"Demo news trading mode set to {normalized}.",
+            {"mode": normalized},
+        )
+        self.db.commit()
+        return self.get_status()
+
+    def evaluate_news_gate(
+        self, direction: str, now_utc: datetime | None = None
+    ) -> tuple[bool, str]:
+        """Check whether auto demo execution is allowed under the active news mode."""
+        mode = self.get_news_trading_mode()
+        if mode == "OFF":
+            return True, "NEWS_OFF"
+
+        eval_time = now_utc or _utc_now()
+        try:
+            from app.services.news.bias import NewsBiasService
+
+            snap = NewsBiasService(db=self.db).get_current_bias(as_of_utc=eval_time)
+        except Exception as exc:
+            if mode == "BIAS_STRICT":
+                return False, f"News bias unavailable under BIAS_STRICT: {exc}"
+            return True, "NEWS_UNAVAILABLE"
+
+        if mode == "BLACKOUT_ONLY":
+            next_ev = snap.get("next_high_impact_event")
+            if next_ev and int(next_ev.get("minutes_until", 9999)) <= NEWS_BLACKOUT_MINUTES:
+                return (
+                    False,
+                    f"Blocked: HIGH impact event '{next_ev['title']}' in "
+                    f"{next_ev['minutes_until']}m.",
+                )
+            return True, "NEWS_BLACKOUT_CLEAR"
+
+        news_bias = str(snap.get("bias") or "NEUTRAL").upper()
+        sig_dir = direction.strip().upper()
+        if mode == "CONFLUENCE_ONLY":
+            if news_bias in ("BUY", "SELL") and news_bias != sig_dir:
+                return (
+                    False,
+                    f"Blocked by news conflict: signal={sig_dir}, news_bias={news_bias}.",
+                )
+            return True, f"NEWS_CONFLUENCE_OK ({news_bias})"
+
+        # BIAS_STRICT
+        if news_bias != sig_dir:
+            return (
+                False,
+                f"Blocked by strict news bias: signal={sig_dir}, news_bias={news_bias}.",
+            )
+        return True, f"NEWS_STRICT_OK ({news_bias})"
+
     def get_status(self) -> dict[str, Any]:
         stop_status = self.risk_service.get_emergency_stop_status()
+        brain_enabled = self.is_second_brain_learning_enabled()
+        news_mode = self.get_news_trading_mode()
         try:
             snap = self.adapter.get_demo_account_snapshot()
             positions = self.adapter.get_open_positions()
@@ -213,6 +309,8 @@ class DemoExecutionService:
                 "equity": snap.equity,
                 "open_positions_count": len(positions),
                 "auto_trading_enabled": stop_status["auto_trading_enabled"],
+                "second_brain_learning_enabled": brain_enabled,
+                "news_trading_mode": news_mode,
                 "emergency_stop_active": stop_status["active"],
                 "emergency_stop_reason": stop_status["reason"],
                 "detail": None,
@@ -227,6 +325,8 @@ class DemoExecutionService:
                 "equity": None,
                 "open_positions_count": 0,
                 "auto_trading_enabled": stop_status["auto_trading_enabled"],
+                "second_brain_learning_enabled": brain_enabled,
+                "news_trading_mode": news_mode,
                 "emergency_stop_active": stop_status["active"],
                 "emergency_stop_reason": stop_status["reason"],
                 "detail": str(exc),
@@ -339,6 +439,27 @@ class DemoExecutionService:
             model_approved=model_approved,
             model_active=model_active,
             signal_eligible=signal.RiskEligible,
+            reference_price=ref_price,
+            atr_value=atr_val,
+        )
+        day_start_utc = eval_now.replace(hour=0, minute=0, second=0, microsecond=0)
+        # Only filled trades count toward the daily budget (not rejected attempts).
+        trades_today = len(
+            self.db.scalars(
+                select(DemoTrade).where(
+                    DemoTrade.CreatedAtUTC >= day_start_utc,
+                    DemoTrade.MT5PositionTicket.is_not(None),
+                )
+            ).all()
+        )
+        last_trade_row = self.db.scalar(
+            select(DemoTrade)
+            .where(
+                DemoTrade.SymbolID == symbol.SymbolID,
+                DemoTrade.MT5PositionTicket.is_not(None),
+            )
+            .order_by(DemoTrade.CreatedAtUTC.desc())
+            .limit(1)
         )
         account_state = AccountRiskState(
             is_demo=account_snap.is_demo,
@@ -347,6 +468,8 @@ class DemoExecutionService:
             peak_equity=peak_equity,
             daily_starting_equity=daily_start,
             open_positions_count=len(open_positions),
+            trades_today=trades_today,
+            last_trade_at_utc=last_trade_row.CreatedAtUTC if last_trade_row else None,
         )
         market_state = MarketRiskState(
             mt5_connected=True,
@@ -358,6 +481,7 @@ class DemoExecutionService:
             min_lot=float(symbol.MinLot),
             max_lot=float(symbol.MaxLot),
             lot_step=float(symbol.LotStep),
+            atr_value=atr_val,
         )
 
         # Mandatory Phase 6 RiskEngine validation (never bypassed).
@@ -510,6 +634,33 @@ class DemoExecutionService:
                 mismatches += 1
 
         self.db.commit()
+
+        if reconciled_closed > 0 and self.is_second_brain_learning_enabled():
+            try:
+                from app.services.brain.service import BrainService
+
+                harvest_result = BrainService(db=self.db).harvest_wins()
+                self._log_system(
+                    "INFO",
+                    "Second Brain synced after closed demo trades.",
+                    {
+                        "reconciled_closed": reconciled_closed,
+                        "winning_trades_created": harvest_result.get(
+                            "winning_trades_created", 0
+                        ),
+                        "updated_nodes": harvest_result.get("updated_nodes", 0),
+                    },
+                )
+                self.db.commit()
+            except Exception as exc:
+                self.db.rollback()
+                self._log_system(
+                    "WARNING",
+                    f"Second Brain auto-sync failed after reconciliation: {exc}",
+                    {"reconciled_closed": reconciled_closed},
+                )
+                self.db.commit()
+
         return {
             "checked_trades": len(open_rows),
             "reconciled_open": reconciled_open,

@@ -83,3 +83,23 @@ def test_all_three_models_and_scopes_train_and_evaluate():
     )
     assert len(m15_outcome.feature_names) < len(outcome.feature_names)
 
+
+def test_refit_on_all_ships_model_fit_on_full_dataset():
+    labeled = _build_labeled_dataset()
+    outcome = train_and_evaluate(
+        labeled_df=labeled,
+        model_type="xgboost",
+        feature_scope="MTF",
+        embargo_bars=12,
+        refit_on_all=True,
+    )
+    assert outcome.refit_on_all is True
+    assert outcome.metrics["refit_on_all"] is True
+    assert outcome.metrics["refit_rows"] == len(labeled)
+    # Split metrics still describe the pre-refit selection model.
+    assert outcome.metrics["test"]["sample_count"] > 0
+    # Shipped (refit) model must be usable for inference.
+    row = labeled[outcome.feature_names].to_numpy(dtype=float)[:5]
+    proba = outcome.model.predict_proba(row)
+    assert proba.shape[0] == 5
+

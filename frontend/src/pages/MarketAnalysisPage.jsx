@@ -9,6 +9,7 @@ import {
   getImports,
   getQualityIssues,
   getSymbols,
+  openMarketDataStream,
   triggerMt5Sync,
 } from '../services/api'
 
@@ -26,6 +27,8 @@ export default function MarketAnalysisPage() {
   const [syncing, setSyncing] = useState(false)
   const [error, setError] = useState(null)
   const [syncMessage, setSyncMessage] = useState(null)
+  const [liveCandle, setLiveCandle] = useState(null)
+  const [streamState, setStreamState] = useState('connecting')
 
   const loadData = useCallback(async (symId, tf) => {
     setLoading(true)
@@ -64,6 +67,22 @@ export default function MarketAnalysisPage() {
   useEffect(() => {
     loadData(selectedSymbolId, timeframe)
   }, [loadData, selectedSymbolId, timeframe])
+
+  // Live MT5 candle stream for the selected timeframe.
+  useEffect(() => {
+    setLiveCandle(null)
+    setStreamState('connecting')
+    const unsubscribe = openMarketDataStream({
+      timeframe,
+      onCandle: (candle) => {
+        setLiveCandle(candle)
+        setStreamState('live')
+      },
+      onStatus: () => setStreamState('live'),
+      onError: () => setStreamState('offline'),
+    })
+    return unsubscribe
+  }, [timeframe])
 
   const handleSync = async () => {
     setSyncing(true)
@@ -146,7 +165,47 @@ export default function MarketAnalysisPage() {
         <LoadingState message="Loading multi-timeframe market analysis..." />
       ) : (
         <>
-          <CandlestickChart candles={candles} height={380} title={`XAU/USD · ${timeframe}`} />
+          <div className="flex flex-wrap items-center gap-3 text-xs text-neutral-400">
+            <span className="inline-flex items-center gap-1.5">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  streamState === 'live'
+                    ? 'animate-pulse bg-emerald-400'
+                    : streamState === 'offline'
+                      ? 'bg-red-500'
+                      : 'bg-amber-400'
+                }`}
+              />
+              <span className="font-medium text-neutral-200">
+                {streamState === 'live'
+                  ? 'LIVE'
+                  : streamState === 'offline'
+                    ? 'LIVE FEED OFFLINE'
+                    : 'CONNECTING'}
+              </span>
+            </span>
+            {liveCandle && (
+              <span className="tabular-nums">
+                {timeframe} forming bar · {liveCandle.open_time_utc} · O{' '}
+                {liveCandle.open.toFixed(2)} H {liveCandle.high.toFixed(2)} L{' '}
+                {liveCandle.low.toFixed(2)} C{' '}
+                <span
+                  className={
+                    liveCandle.close >= liveCandle.open ? 'text-emerald-400' : 'text-red-400'
+                  }
+                >
+                  {liveCandle.close.toFixed(2)}
+                </span>
+              </span>
+            )}
+          </div>
+
+          <CandlestickChart
+            candles={candles}
+            liveCandle={liveCandle}
+            height={380}
+            title={`XAU/USD · ${timeframe}`}
+          />
 
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             {(summary?.timeframes || []).map((tf) => (

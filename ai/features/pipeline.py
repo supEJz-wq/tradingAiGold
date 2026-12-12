@@ -4,7 +4,7 @@ from ai.features.indicators import add_technical_indicators
 from ai.features.structure import add_market_structure
 from ai.features.synchronizer import synchronize_higher_timeframes
 
-FEATURE_SET_VERSION = "v1.0.0"
+FEATURE_SET_VERSION = "v2.0.0"
 
 FEATURE_COLUMNS: list[str] = [
     "ema_9",
@@ -37,6 +37,24 @@ FEATURE_COLUMNS: list[str] = [
     "is_london_ny_overlap",
     "tick_volume",
     "spread_points",
+    # v2 scale-free / regime features (M15 level; HTF exports unchanged)
+    "momentum_5_atr",
+    "momentum_14_atr",
+    "rsi_slope_5",
+    "rsi_slope_14",
+    "ema50_dist_atr",
+    "close_to_ema9_atr",
+    "bollinger_pct_b",
+    "bollinger_width_atr",
+    "adx_14",
+    "di_diff_14",
+    "atr_rel_range_100",
+    "vwap96_dist_atr",
+    "spread_atr_ratio",
+    "hour_sin",
+    "hour_cos",
+    "dow_sin",
+    "dow_cos",
     "h1_rsi_14",
     "h1_atr_pct",
     "h1_ema_9_21_diff_atr",

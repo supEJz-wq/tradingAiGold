@@ -76,5 +76,70 @@ def add_technical_indicators(df: pd.DataFrame) -> pd.DataFrame:
     bear = (out["ema_9"] < out["ema_21"]) & (out["ema_21"] < out["ema_50"])
     out["trend_dir"] = np.where(bull, 1, np.where(bear, -1, 0))
 
+    # --- v2 normalized features (scale-free across gold price/vol eras) ---
+    out["momentum_5_atr"] = out["momentum_5"] / safe_atr
+    out["momentum_14_atr"] = out["momentum_14"] / safe_atr
+    out["rsi_slope_5"] = out["rsi_14"] - out["rsi_14"].shift(5)
+    out["rsi_slope_14"] = out["rsi_14"] - out["rsi_14"].shift(14)
+    out["ema50_dist_atr"] = (close - out["ema_50"]) / safe_atr
+    out["close_to_ema9_atr"] = (close - out["ema_9"]) / safe_atr
+
+    # Bollinger band position / width (ATR-normalized width)
+    sma_20 = close.rolling(window=20, min_periods=20).mean()
+    std_20 = close.rolling(window=20, min_periods=20).std()
+    upper_bb = sma_20 + 2.0 * std_20
+    lower_bb = sma_20 - 2.0 * std_20
+    bb_width = pd.Series(upper_bb - lower_bb).replace(0.0, np.nan)
+    out["bollinger_pct_b"] = (close - lower_bb) / bb_width
+    out["bollinger_width_atr"] = bb_width / safe_atr
+
+    # Wilder ADX(14): smoothed directional movement over smoothed TR.
+    up_move = high.diff()
+    down_move = (-low).diff()
+    plus_dm = np.where((up_move > down_move) & (up_move > 0.0), up_move, 0.0)
+    minus_dm = np.where((down_move > up_move) & (down_move > 0.0), down_move, 0.0)
+    plus_dm_s = (
+        pd.Series(plus_dm, index=out.index)
+        .ewm(alpha=1.0 / 14.0, adjust=False, min_periods=14)
+        .mean()
+    )
+    minus_dm_s = (
+        pd.Series(minus_dm, index=out.index)
+        .ewm(alpha=1.0 / 14.0, adjust=False, min_periods=14)
+        .mean()
+    )
+    atr_s = out["atr_14"].replace(0.0, np.nan)
+    plus_di = 100.0 * plus_dm_s / atr_s
+    minus_di = 100.0 * minus_dm_s / atr_s
+    di_sum = (plus_di + minus_di).replace(0.0, np.nan)
+    dx = 100.0 * (plus_di - minus_di).abs() / di_sum
+    out["adx_14"] = dx.ewm(alpha=1.0 / 14.0, adjust=False, min_periods=14).mean()
+    out["di_diff_14"] = plus_di - minus_di
+
+    # ATR position within its trailing 100-bar range (regime rank proxy).
+    atr_min_100 = out["atr_14"].rolling(window=100, min_periods=20).min()
+    atr_max_100 = out["atr_14"].rolling(window=100, min_periods=20).max()
+    atr_range = (atr_max_100 - atr_min_100).replace(0.0, np.nan)
+    out["atr_rel_range_100"] = (out["atr_14"] - atr_min_100) / atr_range
+
+    # Rolling 96-bar (~1 trading day on M15) VWAP distance in ATR terms.
+    if "tick_volume" in out.columns:
+        vol = out["tick_volume"].astype(float).replace(0.0, np.nan)
+        typical = (high + low + close) / 3.0
+        pv = (typical * vol).rolling(window=96, min_periods=20).sum()
+        vv = vol.rolling(window=96, min_periods=20).sum()
+        vwap_96 = pv / pd.Series(vv).replace(0.0, np.nan)
+    else:
+        vwap_96 = close.rolling(window=96, min_periods=20).mean()
+    out["vwap96_dist_atr"] = (close - vwap_96) / safe_atr
+
+    # Transaction-cost burden: spread expressed in ATR (R) units.
+    if "spread_points" in out.columns:
+        out["spread_atr_ratio"] = (
+            out["spread_points"].astype(float) * 0.01
+        ) / safe_atr
+    else:
+        out["spread_atr_ratio"] = np.nan
+
     return out
 

@@ -5,8 +5,9 @@ from pydantic import BaseModel, Field
 
 class SignalEvaluateRequest(BaseModel):
     symbol_id: int = Field(..., ge=1)
-    buy_threshold: float = Field(default=0.50, ge=0.1, le=0.99)
-    sell_threshold: float = Field(default=0.50, ge=0.1, le=0.99)
+    # None = use the thresholds swept at training time and stored in the bundle.
+    buy_threshold: float | None = Field(default=None, ge=0.1, le=0.99)
+    sell_threshold: float | None = Field(default=None, ge=0.1, le=0.99)
     max_candle_age_minutes: int = Field(default=30, ge=15, le=1440)
     sync_from_mt5: bool = False
     now_utc: datetime | None = None
@@ -58,8 +59,8 @@ class MonitorStartRequest(BaseModel):
     symbol_id: int = Field(..., ge=1)
     poll_interval_seconds: int = Field(default=60, ge=15, le=900)
     sync_from_mt5: bool = False
-    buy_threshold: float = Field(default=0.50, ge=0.1, le=0.99)
-    sell_threshold: float = Field(default=0.50, ge=0.1, le=0.99)
+    buy_threshold: float | None = Field(default=None, ge=0.1, le=0.99)
+    sell_threshold: float | None = Field(default=None, ge=0.1, le=0.99)
 
 
 class MonitorStatusResponse(BaseModel):
@@ -71,4 +72,15 @@ class MonitorStatusResponse(BaseModel):
     cycles_completed: int
     auto_executions_attempted: int = 0
     last_auto_trade_id: int | None = None
+
+
+class SignalsSecondBrainToggleRequest(BaseModel):
+    enabled: bool
+
+
+class SignalsSecondBrainStatusResponse(BaseModel):
+    enabled: bool
+    win_strategy_count: int
+    best_expectancy_r: float | None = None
+    matching_win_strategies: list[str] = Field(default_factory=list)
 

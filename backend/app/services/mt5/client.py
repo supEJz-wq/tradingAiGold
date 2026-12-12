@@ -156,6 +156,86 @@ class MT5Client:
             f"Unable to locate XAU/USD symbol on MT5 broker (hint={hint!r})."
         )
 
+    def fetch_live_bars(
+        self,
+        symbol_name: str,
+        timeframe: str,
+        count: int = 2,
+    ) -> list[dict[str, Any]]:
+        """Most recent bars *including* the currently forming candle (live UI stream)."""
+        if timeframe not in TIMEFRAME_MAP:
+            raise ValueError(f"Unsupported timeframe: {timeframe}")
+
+        mt5_tf, _ = TIMEFRAME_MAP[timeframe]
+        rates = self._mt5.copy_rates_from_pos(symbol_name, mt5_tf, 0, count)
+        if rates is None:
+            code, msg = self._mt5.last_error()
+            logger.warning("MT5 copy_rates_from_pos returned None (%s): %s", code, msg)
+            return []
+
+        offset = timedelta(hours=self.broker_utc_offset_hours)
+        return [
+            {
+                "open_time_utc": (
+                    datetime.fromtimestamp(int(row["time"]), tz=timezone.utc).replace(
+                        tzinfo=None
+                    )
+                    - offset
+                ),
+                "open": float(row["open"]),
+                "high": float(row["high"]),
+                "low": float(row["low"]),
+                "close": float(row["close"]),
+                "tick_volume": int(row["tick_volume"]),
+                "spread_points": int(row["spread"]),
+            }
+            for row in rates
+        ]
+
+    def fetch_latest_rates(
+        self,
+        symbol_name: str,
+        timeframe: str,
+        count: int = 5000,
+    ) -> list[dict[str, Any]]:
+        """Fetch the most recent completed bars straight from the terminal buffer.
+
+        ``copy_rates_range`` only serves what the terminal's history cache holds,
+        which can lag behind the live bars. The position-based call always sees the
+        latest data, so it is used to sync the tail.
+        """
+        if timeframe not in TIMEFRAME_MAP:
+            raise ValueError(f"Unsupported timeframe: {timeframe}")
+
+        mt5_tf, _ = TIMEFRAME_MAP[timeframe]
+        rates = self._mt5.copy_rates_from_pos(symbol_name, mt5_tf, 0, count)
+        if rates is None:
+            code, msg = self._mt5.last_error()
+            logger.warning("MT5 copy_rates_from_pos returned None (%s): %s", code, msg)
+            return []
+
+        offset = timedelta(hours=self.broker_utc_offset_hours)
+        candles: list[dict[str, Any]] = []
+        # The final row is the currently forming (unclosed) bar.
+        for row in list(rates)[:-1]:
+            open_time_utc = (
+                datetime.fromtimestamp(int(row["time"]), tz=timezone.utc).replace(tzinfo=None)
+                - offset
+            )
+            candles.append(
+                {
+                    "open_time_utc": open_time_utc,
+                    "open": Decimal(str(row["open"])),
+                    "high": Decimal(str(row["high"])),
+                    "low": Decimal(str(row["low"])),
+                    "close": Decimal(str(row["close"])),
+                    "tick_volume": int(row["tick_volume"]),
+                    "spread_points": int(row["spread"]),
+                    "real_volume": int(row["real_volume"]),
+                }
+            )
+        return candles
+
     def fetch_rates_range(
         self,
         symbol_name: str,
@@ -169,6 +249,8 @@ class MT5Client:
 
         mt5_tf, tf_delta = TIMEFRAME_MAP[timeframe]
         offset = timedelta(hours=self.broker_utc_offset_hours)
+        # The MT5 Python API interprets naive datetimes as the PC's local time, so
+        # absolute instants must be passed as timezone-aware UTC datetimes.
         query_start = (start_utc + offset).replace(tzinfo=timezone.utc)
         query_end = (end_utc + offset).replace(tzinfo=timezone.utc)
 

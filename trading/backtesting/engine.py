@@ -78,6 +78,7 @@ class BacktestEngine:
 
         pending_order: dict[str, Any] | None = None
         position: dict[str, Any] | None = None
+        last_exit_idx: int | None = None
 
         for i in range(n):
             bar_time = times[i]
@@ -128,6 +129,8 @@ class BacktestEngine:
                         "lot_size": lots,
                         "entry_spread": entry_spread,
                         "entry_slip": slip,
+                        "sl_dist": sl_dist,
+                        "best_price": entry_price,
                     }
                 pending_order = None
 
@@ -206,6 +209,27 @@ class BacktestEngine:
                             exit_slip = slip
                             exit_spread = bar_spread
 
+                # Trailing-stop update at bar close (applies from next bar; no lookahead).
+                if exit_price is None and self.config.trailing_stop_r is not None:
+                    if direction == "BUY":
+                        position["best_price"] = max(position["best_price"], bar_high)
+                        candidate = (
+                            position["best_price"]
+                            - self.config.trailing_stop_r * position["sl_dist"]
+                        )
+                        if candidate > position["sl_price"]:
+                            position["sl_price"] = candidate
+                    else:
+                        position["best_price"] = min(position["best_price"], bar_low)
+                        # Shorts exit at Ask; trail off the ask-side extreme for symmetry.
+                        candidate = (
+                            position["best_price"]
+                            + bar_spread
+                            + self.config.trailing_stop_r * position["sl_dist"]
+                        )
+                        if candidate < position["sl_price"]:
+                            position["sl_price"] = candidate
+
                 if exit_price is not None and exit_reason is not None:
                     lots = position["lot_size"]
                     if direction == "BUY":
@@ -249,6 +273,7 @@ class BacktestEngine:
                         )
                     )
                     position = None
+                    last_exit_idx = i
 
             # 3. Record end-of-bar equity & drawdown.
             mtm_equity = equity
@@ -284,7 +309,12 @@ class BacktestEngine:
             )
 
             # 4. Generate signal at bar close for next-bar execution (never on final bar).
-            if position is None and pending_order is None and i < n - 1:
+            cooldown_ok = (
+                self.config.cooldown_bars <= 0
+                or last_exit_idx is None
+                or (i - last_exit_idx) >= self.config.cooldown_bars
+            )
+            if position is None and pending_order is None and i < n - 1 and cooldown_ok:
                 sig = int(signals[i])
                 atr_val = float(atrs[i])
                 if sig in (LABEL_BUY, LABEL_SELL) and not np.isnan(atr_val) and atr_val > 0.0:

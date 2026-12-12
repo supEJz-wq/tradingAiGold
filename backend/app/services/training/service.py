@@ -33,6 +33,7 @@ class TrainingService:
         sl_atr_mult: float = 1.0,
         hyperparameters: dict[str, Any] | None = None,
         max_candles: int = 200_000,
+        refit_on_all: bool = False,
     ) -> tuple[TrainingSession, AIModel]:
         """Execute training synchronously inside the caller's session (used by worker/tests).
 
@@ -92,6 +93,7 @@ class TrainingService:
                 feature_scope=feature_scope,
                 embargo_bars=horizon_bars,
                 hyperparameters=hyperparameters,
+                refit_on_all=refit_on_all,
             )
 
             completed_utc = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -101,7 +103,9 @@ class TrainingService:
             session_row.ValEndUTC = outcome.val_end_utc
             session_row.TestStartUTC = outcome.test_start_utc
             session_row.TestEndUTC = outcome.test_end_utc
-            session_row.HyperparametersJSON = json.dumps(outcome.hyperparameters)
+            session_row.HyperparametersJSON = json.dumps(
+                {**outcome.hyperparameters, "refit_on_all": outcome.refit_on_all}
+            )
             session_row.MetricsJSON = json.dumps(outcome.metrics)
             session_row.Status = "COMPLETED"
             session_row.CompletedAtUTC = completed_utc
@@ -120,6 +124,10 @@ class TrainingService:
                     "model_type": model_type,
                     "feature_scope": feature_scope,
                     "model_version": model_version,
+                    "buy_threshold": outcome.buy_threshold,
+                    "sell_threshold": outcome.sell_threshold,
+                    "prob_margin": outcome.prob_margin,
+                    "calibrated": outcome.calibrated,
                 },
             )
 
