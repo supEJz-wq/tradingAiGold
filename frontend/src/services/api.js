@@ -265,6 +265,17 @@ export function stopSignalMonitor() {
   return requestJson('/signals/monitor/stop', { method: 'POST' })
 }
 
+export function getSignalsEngineMode() {
+  return requestJson('/signals/mode')
+}
+
+export function setSignalsEngineMode(mode) {
+  return requestJson('/signals/mode', {
+    method: 'POST',
+    body: { mode },
+  })
+}
+
 export function getSignalsSecondBrain() {
   return requestJson('/signals/second-brain')
 }

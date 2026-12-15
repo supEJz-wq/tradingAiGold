@@ -10,9 +10,10 @@ import {
   getSignalForwardReport,
   getSignalMonitorStatus,
   getSignals,
+  getSignalsEngineMode,
   getSignalsSecondBrain,
   getSymbols,
-  setSignalsSecondBrain,
+  setSignalsEngineMode,
   startSignalMonitor,
   stopSignalMonitor,
 } from '../services/api'
@@ -50,6 +51,7 @@ export default function SignalsPage() {
   const [report, setReport] = useState(null)
   const [monitor, setMonitor] = useState({ running: false, cycles_completed: 0 })
   const [brainStatus, setBrainStatus] = useState({
+    mode: 'AI_ONLY',
     enabled: false,
     win_strategy_count: 0,
     best_expectancy_r: null,
@@ -64,7 +66,7 @@ export default function SignalsPage() {
         getSymbols(),
         getModels(50),
         getSignalMonitorStatus(),
-        getSignalsSecondBrain().catch(() => null),
+        getSignalsEngineMode().catch(() => getSignalsSecondBrain().catch(() => null)),
       ])
       setSymbols(symList)
       setActiveModel(models.find((m) => m.is_active) || null)
@@ -101,7 +103,11 @@ export default function SignalsPage() {
     setError(null)
     setNotice(null)
     try {
-      const res = await evaluateSignal({ symbol_id: Number(selectedSymbolId) })
+      const res = await evaluateSignal({
+        symbol_id: Number(selectedSymbolId),
+        buy_threshold: 0.4,
+        sell_threshold: 0.4,
+      })
       setNotice(
         res.created
           ? `Evaluated M15 candle: ${res.signal.final_signal} (${res.signal.model_version}).`
@@ -120,23 +126,37 @@ export default function SignalsPage() {
     try {
       const updated = monitor.running
         ? await stopSignalMonitor()
-        : await startSignalMonitor({ symbol_id: Number(selectedSymbolId), poll_interval_seconds: 60 })
+        : await startSignalMonitor({
+            symbol_id: Number(selectedSymbolId),
+            poll_interval_seconds: 60,
+            sync_from_mt5: true,
+            buy_threshold: 0.4,
+            sell_threshold: 0.4,
+          })
       setMonitor(updated)
     } catch (err) {
       setError(err.message)
     }
   }
 
-  const handleToggleSecondBrain = async () => {
+  const ENGINE_MODE_INFO = {
+    AI_ONLY:
+      'AI model decides alone (probabilities + thresholds). Second Brain does not gate signals or execution.',
+    BRAIN_ONLY:
+      'Second Brain memory alone decides direction (context recall of past wins, else past-win evidence edge). AI probabilities are recorded but do not vote.',
+    BOTH:
+      'AI decides; Second Brain WIN confirmation must also pass — at signal time and again at execution.',
+  }
+
+  const handleSetEngineMode = async (mode) => {
     setError(null)
     setNotice(null)
     try {
-      const updated = await setSignalsSecondBrain(!brainStatus.enabled)
+      const updated = await setSignalsEngineMode(mode)
       setBrainStatus(updated)
       setNotice(
-        updated.enabled
-          ? `Second Brain signal filter ON (${updated.win_strategy_count} proven WIN strategies active).`
-          : 'Second Brain signal filter OFF.',
+        `Signal decider mode: ${updated.mode} — ${ENGINE_MODE_INFO[updated.mode] || ''} ` +
+          `(${updated.win_strategy_count} proven WIN strategies, ${updated.recall_trade_count ?? 0} past winning trades in Second Brain memory).`,
       )
     } catch (err) {
       setError(err.message)
@@ -220,11 +240,11 @@ export default function SignalsPage() {
               <div className="flex items-center gap-2">
                 <BrainCircuit className="h-4 w-4 text-indigo-400" />
                 <span className="text-xs font-medium text-neutral-100">
-                  Use Second Brain Strategies
+                  Signal Decider Mode
                 </span>
                 <StatusBadge
-                  variant={brainStatus.enabled ? 'ok' : 'neutral'}
-                  label={brainStatus.enabled ? 'BRAIN ON' : 'OFF'}
+                  variant={brainStatus.mode === 'AI_ONLY' ? 'neutral' : 'ok'}
+                  label={brainStatus.mode || 'AI_ONLY'}
                 />
                 <span className="text-[11px] text-neutral-400">
                   {brainStatus.win_strategy_count} proven WIN strategies
@@ -241,18 +261,31 @@ export default function SignalsPage() {
               </Link>
             </div>
             <p className="mt-1.5 text-[11px] text-neutral-400">
-              When enabled, BUY/SELL signals must match at least one proven WIN strategy in your
-              Second Brain (blocking unconfirmed setups to improve signal quality).
+              {ENGINE_MODE_INFO[brainStatus.mode] || ENGINE_MODE_INFO.AI_ONLY} This one choice
+              drives signal generation and the execution-time recheck.
             </p>
-            <label className="mt-2 inline-flex cursor-pointer items-center gap-2 text-xs text-neutral-200">
-              <input
-                type="checkbox"
-                checked={Boolean(brainStatus.enabled)}
-                onChange={handleToggleSecondBrain}
-                className="rounded border-neutral-700 bg-neutral-900 accent-indigo-500"
-              />
-              Require Second Brain WIN confirmation for signals
-            </label>
+            <div className="mt-2 flex flex-wrap gap-2" role="radiogroup" aria-label="Signal decider mode">
+              {[
+                ['AI_ONLY', 'AI Only'],
+                ['BRAIN_ONLY', 'Brain Only'],
+                ['BOTH', 'AI + Brain (Both)'],
+              ].map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  role="radio"
+                  aria-checked={brainStatus.mode === mode}
+                  onClick={() => handleSetEngineMode(mode)}
+                  className={`rounded border px-3 py-1.5 text-xs font-medium ${
+                    brainStatus.mode === mode
+                      ? 'border-indigo-400 bg-indigo-500/20 text-indigo-200'
+                      : 'border-neutral-700 bg-neutral-900 text-neutral-300 hover:border-neutral-500'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -269,8 +302,8 @@ export default function SignalsPage() {
             />
             <MetricCard
               label="Signal Mode"
-              value="Signal-Only Guard"
-              subtitle="Zero direct MT5 order execution"
+              value={brainStatus.mode || 'AI_ONLY'}
+              subtitle="Decider for signals + execution recheck"
               tone="gold"
             />
             <MetricCard

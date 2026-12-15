@@ -1,11 +1,13 @@
 import logging
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database.session import SessionLocal
+from app.models.demo_trading import DemoTrade
 from app.services.execution.service import DemoExecutionService
 from app.services.risk.service import RiskService
 from app.services.signals.service import SignalEngineService
@@ -16,6 +18,28 @@ from trading.execution.mt5_demo_adapter import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _catchup_eligible(
+    signal_row: Any, has_attempt: bool, already_attempted: bool, now_utc: datetime
+) -> bool:
+    """Whether a pre-existing signal should be auto-executed as a catch-up.
+
+    The monitor normally only executes signals it creates itself in the
+    same cycle. Signals created manually (Evaluate button) or before a
+    monitor/backend restart would otherwise never trade. Catch-up applies
+    the same gates as a fresh signal (news gate + brain recheck + risk
+    engine incl. entry-drift all still run inside execute_signal), is
+    limited to still-fresh candles (decision time + 30m, mirroring the
+    signal freshness rule), and never re-attempts a signal that already
+    has an execution record.
+    """
+    if already_attempted or has_attempt:
+        return False
+    if not signal_row.RiskEligible or signal_row.FinalSignal not in ("BUY", "SELL"):
+        return False
+    decision_time = signal_row.CandleOpenTimeUTC + timedelta(minutes=15)
+    return (now_utc - decision_time).total_seconds() <= 30 * 60
 
 
 class SignalMonitor:
@@ -36,6 +60,7 @@ class SignalMonitor:
         self._cycles_completed = 0
         self._auto_executions_attempted = 0
         self._last_auto_trade_id: int | None = None
+        self._catch_up_attempted_ids: set[int] = set()
 
     def start(
         self,
@@ -52,6 +77,7 @@ class SignalMonitor:
             self._symbol_id = symbol_id
             self._poll_interval_seconds = poll_interval_seconds
             self._sync_from_mt5 = sync_from_mt5
+            self._catch_up_attempted_ids = set()
             self._buy_threshold = buy_threshold
             self._sell_threshold = sell_threshold
             self._last_error = None
@@ -80,6 +106,9 @@ class SignalMonitor:
             "running": self._running,
             "symbol_id": self._symbol_id,
             "poll_interval_seconds": self._poll_interval_seconds,
+            "sync_from_mt5": self._sync_from_mt5,
+            "buy_threshold": self._buy_threshold,
+            "sell_threshold": self._sell_threshold,
             "last_run_utc": self._last_run_utc,
             "last_error": self._last_error,
             "cycles_completed": self._cycles_completed,
@@ -127,7 +156,35 @@ class SignalMonitor:
             except MT5DisconnectedError as exc:
                 logger.warning("Skipping demo reconciliation while MT5 disconnected: %s", exc)
 
-            if created and signal_row.RiskEligible and signal_row.FinalSignal in ("BUY", "SELL"):
+            # Fresh signals execute immediately; pre-existing eligible
+            # signals (manual Evaluate, or created before this monitor
+            # session started) get one catch-up attempt while still fresh.
+            should_execute = created
+            if not should_execute and signal_row.SignalID not in self._catch_up_attempted_ids:
+                # One catch-up consideration per signal per monitor session.
+                self._catch_up_attempted_ids.add(signal_row.SignalID)
+                has_attempt = (
+                    db.scalar(
+                        select(DemoTrade).where(
+                            DemoTrade.IdempotencyKey
+                            == f"signal-{signal_row.SignalID}-{signal_row.ModelVersion}"
+                        )
+                    )
+                    is not None
+                )
+                eval_now = now_utc or datetime.now(timezone.utc).replace(tzinfo=None)
+                should_execute = _catchup_eligible(signal_row, has_attempt, False, eval_now)
+                if should_execute:
+                    logger.info(
+                        "SignalMonitor catch-up execution for pre-existing signal %s",
+                        signal_row.SignalID,
+                    )
+
+            if (
+                should_execute
+                and signal_row.RiskEligible
+                and signal_row.FinalSignal in ("BUY", "SELL")
+            ):
                 news_allowed, news_reason = exec_service.evaluate_news_gate(
                     signal_row.FinalSignal, now_utc=now_utc
                 )

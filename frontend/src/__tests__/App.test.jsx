@@ -53,6 +53,8 @@ vi.mock('../services/api', () => ({
   stopSignalMonitor: vi.fn(),
   getSignalsSecondBrain: vi.fn(),
   setSignalsSecondBrain: vi.fn(),
+  getSignalsEngineMode: vi.fn(),
+  setSignalsEngineMode: vi.fn(),
   getDemoTradingStatus: vi.fn(),
   setDemoAutoTrading: vi.fn(),
   setDemoSecondBrain: vi.fn(),
@@ -186,6 +188,9 @@ beforeEach(() => {
     min_sl_points: 50,
     max_sl_points: 3000,
     min_tp_points: 50,
+    max_entry_drift_atr: 0.35,
+    max_spread_atr_ratio: 0.2,
+    cooldown_minutes: 240,
     stop_loss_mandatory: true,
     take_profit_mandatory: true,
     martingale_enabled: false,
@@ -243,12 +248,28 @@ beforeEach(() => {
   api.startSignalMonitor.mockResolvedValue({ running: true, symbol_id: 1, poll_interval_seconds: 60, cycles_completed: 0 })
   api.stopSignalMonitor.mockResolvedValue({ running: false, symbol_id: 1, poll_interval_seconds: 60, cycles_completed: 1 })
   api.getSignalsSecondBrain.mockResolvedValue({
+    mode: 'AI_ONLY',
     enabled: false,
     win_strategy_count: 5,
     best_expectancy_r: 0.58,
     matching_win_strategies: ['Backtest #44 goldai_xgboost_mtf_s81'],
   })
   api.setSignalsSecondBrain.mockResolvedValue({
+    mode: 'BOTH',
+    enabled: true,
+    win_strategy_count: 5,
+    best_expectancy_r: 0.58,
+    matching_win_strategies: ['Backtest #44 goldai_xgboost_mtf_s81'],
+  })
+  api.getSignalsEngineMode.mockResolvedValue({
+    mode: 'AI_ONLY',
+    enabled: false,
+    win_strategy_count: 5,
+    best_expectancy_r: 0.58,
+    matching_win_strategies: ['Backtest #44 goldai_xgboost_mtf_s81'],
+  })
+  api.setSignalsEngineMode.mockResolvedValue({
+    mode: 'BOTH',
     enabled: true,
     win_strategy_count: 5,
     best_expectancy_r: 0.58,
@@ -560,9 +581,10 @@ describe('GoldAI Phase 7 Dashboard', () => {
     fireEvent.click(screen.getByRole('button', { name: /Activate Emergency Stop/i }))
     await waitFor(() => expect(api.triggerEmergencyStop).toHaveBeenCalledWith('Operator halt'))
 
-    const brainCheckbox = screen.getByLabelText(/Use Second Brain for auto trading experience/i)
-    fireEvent.click(brainCheckbox)
-    await waitFor(() => expect(api.setDemoSecondBrain).toHaveBeenCalledWith(true))
+    // Recording wins into the Second Brain is automatic — no Demo Trading
+    // toggle exists anymore (the decider mode lives only on Signals).
+    expect(screen.queryByLabelText(/Use Second Brain for auto trading experience/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Use Second Brain Memory/i)).not.toBeInTheDocument()
 
     const newsSelect = screen.getByLabelText(/News Trading Gate mode/i)
     fireEvent.change(newsSelect, { target: { value: 'CONFLUENCE_ONLY' } })
@@ -580,11 +602,17 @@ describe('GoldAI Phase 7 Dashboard', () => {
 
     const evalBtn = screen.getByRole('button', { name: /Evaluate Latest M15/i })
     fireEvent.click(evalBtn)
-    await waitFor(() => expect(api.evaluateSignal).toHaveBeenCalledWith({ symbol_id: 1 }))
+    await waitFor(() =>
+      expect(api.evaluateSignal).toHaveBeenCalledWith({
+        symbol_id: 1,
+        buy_threshold: 0.4,
+        sell_threshold: 0.4,
+      }),
+    )
 
-    const brainCheckbox = screen.getByLabelText(/Require Second Brain WIN confirmation for signals/i)
-    fireEvent.click(brainCheckbox)
-    await waitFor(() => expect(api.setSignalsSecondBrain).toHaveBeenCalledWith(true))
+    const bothModeBtn = screen.getByRole('radio', { name: /AI \+ Brain \(Both\)/i })
+    fireEvent.click(bothModeBtn)
+    await waitFor(() => expect(api.setSignalsEngineMode).toHaveBeenCalledWith('BOTH'))
   })
 
   it('P11-TC-01: Second Brain shows saved winner, inspector evidence, and harvest action', async () => {

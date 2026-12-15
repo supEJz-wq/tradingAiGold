@@ -147,6 +147,31 @@ def test_threshold_sweep_and_margin_rule():
     assert (pred_none == 0).all()
 
 
+def test_threshold_sweep_disables_negative_lcb_direction():
+    # BUY rows win (+1.5R); SELL rows always lose (-1R). The sweep must
+    # keep BUY but disable SELL instead of shipping its least-bad loser.
+    n_half = 200
+    proba = np.array(
+        [[0.1, 0.8, 0.1]] * n_half + [[0.1, 0.1, 0.8]] * n_half, dtype=float
+    )
+    df = pd.DataFrame(
+        {
+            "long_r": [1.5] * n_half + [-1.0] * n_half,
+            "short_r": [-1.0] * (2 * n_half),
+        }
+    )
+    buy_thr, sell_thr, _margin, details = sweep_thresholds(proba, df, min_trades=20)
+    assert buy_thr < 0.99
+    assert details["directions"]["BUY"]["disabled"] is False
+    assert sell_thr == 0.99
+    assert details["directions"]["SELL"]["disabled"] is True
+    assert details["directions"]["SELL"]["threshold"] == 0.99
+    assert details["directions"]["SELL"]["expectancy_r"] == -1.0
+    # A disabled direction never fires.
+    pred = threshold_predictions(proba, buy_thr, sell_thr, prob_margin=0.0)
+    assert not (pred == 2).any()
+
+
 def test_predictor_uses_bundle_thresholds_and_margin():
     class _Fixed:
         classes_ = np.array([0, 1, 2])

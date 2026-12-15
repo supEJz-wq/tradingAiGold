@@ -56,6 +56,29 @@ def test_p6_tc10_risk_api_config_validation_emergency_stop_and_audit_on_goldai_d
         cfg = cfg_res.json()
         assert cfg["max_risk_per_trade_pct"] == 0.0025
         assert cfg["live_trading_enabled"] is False
+        # Previously hidden engine knobs are exposed (live values may have
+        # been operator-adjusted, so only presence/range is asserted here;
+        # exact defaults are covered by the RiskConfig unit tests).
+        assert 0.0 < cfg["max_entry_drift_atr"] <= 2.0
+        assert 0.0 < cfg["max_spread_atr_ratio"] <= 1.0
+        assert 0 <= cfg["cooldown_minutes"] <= 1440
+
+        # Drift limit round-trips, and out-of-bounds values are rejected.
+        drift_cfg = {**cfg, "max_entry_drift_atr": 0.75}
+        drift_res = client.put("/api/v1/risk/config", json=drift_cfg)
+        assert drift_res.status_code == 200
+        assert drift_res.json()["max_entry_drift_atr"] == 0.75
+        assert client.get("/api/v1/risk/config").json()["max_entry_drift_atr"] == 0.75
+        bad_drift = {**cfg, "max_entry_drift_atr": 3.0}
+        assert client.put("/api/v1/risk/config", json=bad_drift).status_code == 422
+
+        # Concurrent-positions cap is operator-adjustable up to 10.
+        pos_cfg = {**cfg, "max_concurrent_positions": 5}
+        pos_res = client.put("/api/v1/risk/config", json=pos_cfg)
+        assert pos_res.status_code == 200
+        assert pos_res.json()["max_concurrent_positions"] == 5
+        bad_pos = {**cfg, "max_concurrent_positions": 11}
+        assert client.put("/api/v1/risk/config", json=bad_pos).status_code == 422
 
         bad_cfg = {**cfg, "live_trading_enabled": True}
         assert client.put("/api/v1/risk/config", json=bad_cfg).status_code == 422

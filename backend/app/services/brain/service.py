@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -10,6 +11,8 @@ from app.models.ai import AIModel
 from app.models.backtesting import BacktestRun, BacktestTrade
 from app.models.brain import BrainLink, BrainNode
 from app.models.demo_trading import DemoTrade
+from app.models.market_data import TradingSymbol
+from app.models.signals import TradingSignal
 
 # The Second Brain stores ONLY proven winners as WIN. A strategy/technique
 # must clear all three evidence bars before it is saved into the brain.
@@ -17,6 +20,10 @@ WIN_MIN_TRADES = 30
 WIN_MIN_EXPECTANCY_R = 0.0
 WIN_MIN_PROFIT_FACTOR = 1.0
 MODEL_HARVEST_MIN_TRADES = 50
+# Minimum scenario-similarity score (0-100) for a past winning trade to be
+# recalled as "the same scenario" for a new setup. Direction alone (35 pts)
+# is deliberately below this bar.
+RECALL_MIN_SCORE = 50
 
 CORE_HUB_TITLE = "GoldAI Core"
 
@@ -109,6 +116,187 @@ def _is_stronger(new_stats: dict[str, Any], node: BrainNode) -> bool:
     # for the incumbent so a re-harvest of identical evidence never replaces.
     old_key = (round(float(node.Strength), 4), old_key[1], old_key[2], old_key[3])
     return new_key > old_key
+
+
+def normalize_direction(value: Any) -> str | None:
+    """Normalize BUY/LONG -> 'BUY', SELL/SHORT -> 'SELL'; else None."""
+    text = str(value or "").strip().upper()
+    if text in ("BUY", "LONG"):
+        return "BUY"
+    if text in ("SELL", "SHORT"):
+        return "SELL"
+    return None
+
+
+def session_of_utc(value: datetime | str | None) -> str | None:
+    """Primary trading session for a UTC time (deterministic partition)."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    hour = value.hour
+    if 0 <= hour < 7:
+        return "Tokyo"
+    if 7 <= hour < 13:
+        return "London"
+    if 13 <= hour < 21:
+        return "NewYork"
+    return "Sydney"
+
+
+def _scenario_of_node(node: BrainNode) -> dict[str, Any]:
+    """Best-effort structured scenario for a stored trade node.
+
+    New harvests store ``scenario`` inside Notes JSON. Legacy demo-win nodes
+    only carry ``news_memory`` + tags + free-text rules, so the scenario is
+    reconstructed from those (direction from RulesText, news from Notes).
+    """
+    scenario: dict[str, Any] = {}
+    try:
+        parsed = json.loads(node.Notes or "{}")
+    except (TypeError, ValueError):
+        parsed = {}
+    if isinstance(parsed, dict):
+        if isinstance(parsed.get("scenario"), dict):
+            scenario = dict(parsed["scenario"])
+        elif parsed.get("type") == "news_memory":
+            scenario = {
+                "news": {
+                    "bias": parsed.get("bias"),
+                    "score": parsed.get("score"),
+                    "confidence": parsed.get("confidence"),
+                    "mode": parsed.get("mode"),
+                    "aligned_pillars": parsed.get("aligned_pillars"),
+                    "total_active_pillars": parsed.get("total_active_pillars"),
+                    "reasons": parsed.get("reasons") or [],
+                }
+            }
+    if not scenario.get("direction"):
+        rules = node.RulesText or ""
+        match = re.search(r"direction\s+(BUY|SELL|LONG|SHORT)", rules, re.IGNORECASE) or re.search(
+            r"\b(BUY|SELL)\s+[\d.]+\s*->", rules
+        )
+        if match:
+            scenario["direction"] = match.group(1).upper()
+        elif node.Direction not in (None, "BOTH"):
+            scenario["direction"] = node.Direction
+    if not scenario.get("model_version"):
+        match = re.search(r"from model\s+([^\s:]+)", node.RulesText or "")
+        if match:
+            scenario["model_version"] = match.group(1)
+    if not scenario.get("timeframe") and node.Timeframe:
+        scenario["timeframe"] = node.Timeframe
+    if not scenario.get("session") and node.Session:
+        scenario["session"] = node.Session
+    if not scenario.get("session"):
+        # Backtest win rules carry the trade window, e.g.
+        # "BUY 4767.28 -> 4779.05 ... (2026-04-10T14:45:00 to ...)".
+        stamp = re.search(r"(\d{4}-\d{2}-\d{2})T(\d{2}):", node.RulesText or "")
+        if stamp:
+            scenario["session"] = session_of_utc(f"{stamp.group(1)}T{stamp.group(2)}:00:00")
+    try:
+        tags = json.loads(node.TagsJSON or "[]")
+        scenario.setdefault("tags", tags if isinstance(tags, list) else [])
+    except (TypeError, ValueError):
+        scenario.setdefault("tags", [])
+    return scenario
+
+
+def scenario_fingerprint(scenario: dict[str, Any]) -> str:
+    """Stable fingerprint of a scenario's exact core identity.
+
+    Covers direction, timeframe, session, model and the news snapshot
+    (bias/mode/pillars) — prices and indicators deliberately excluded, so
+    the same scenario at a different price level still fingerprints equal.
+    """
+    news = scenario.get("news") or {}
+    core = {
+        "direction": normalize_direction(scenario.get("direction")),
+        "timeframe": scenario.get("timeframe"),
+        "session": scenario.get("session"),
+        "model_version": scenario.get("model_version"),
+        "news_bias": str(news.get("bias") or "").upper() or None,
+        "news_mode": news.get("mode"),
+        "aligned_pillars": news.get("aligned_pillars"),
+        "total_active_pillars": news.get("total_active_pillars"),
+    }
+    canonical = json.dumps(core, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha1(canonical.encode()).hexdigest()[:16]
+
+
+def score_scenario_match(current: dict[str, Any], stored: dict[str, Any]) -> int | None:
+    """Similarity 0-100 of a current setup vs a stored winning scenario.
+
+    Returns None when directions conflict (opposite past win is never a
+    match), and 100 immediately when both fingerprints are present and
+    equal (exact same core scenario). Weights: direction 35, news bias 20,
+    news mode 10, pillars proximity 10, session 10, model 10, timeframe 5,
+    plus up to 10 indicator agreement (trend direction / RSI proximity),
+    capped at 100.
+    """
+    cur_dir = normalize_direction(current.get("direction"))
+    sto_dir = normalize_direction(stored.get("direction"))
+    if cur_dir and sto_dir and cur_dir != sto_dir:
+        return None
+    cur_fp = current.get("fingerprint") or scenario_fingerprint(current)
+    sto_fp = stored.get("fingerprint")
+    if sto_fp and cur_fp and cur_fp == sto_fp and cur_dir and cur_dir == sto_dir:
+        return 100
+    score = 35 if cur_dir and cur_dir == sto_dir else 0
+
+    cur_news = current.get("news") or {}
+    sto_news = stored.get("news") or {}
+    cur_bias = str(cur_news.get("bias") or "").upper()
+    sto_bias = str(sto_news.get("bias") or "").upper()
+    if cur_bias in ("BUY", "SELL") and cur_bias == sto_bias:
+        score += 20
+    if cur_news.get("mode") and cur_news.get("mode") == sto_news.get("mode"):
+        score += 10
+    cur_pillars = cur_news.get("aligned_pillars")
+    sto_pillars = sto_news.get("aligned_pillars")
+    if cur_pillars is not None and sto_pillars is not None:
+        try:
+            if abs(int(cur_pillars) - int(sto_pillars)) <= 1:
+                score += 10
+        except (TypeError, ValueError):
+            pass
+    if current.get("session") and current.get("session") == stored.get("session"):
+        score += 10
+    if current.get("model_version") and current.get("model_version") == stored.get(
+        "model_version"
+    ):
+        score += 10
+    if current.get("timeframe") and current.get("timeframe") == stored.get("timeframe"):
+        score += 5
+
+    cur_ind = current.get("indicators") or {}
+    sto_ind = stored.get("indicators") or {}
+    if cur_ind and sto_ind:
+        # Trend direction agreeing with the trade direction.
+        cur_trend = cur_ind.get("trend_dir")
+        sto_trend = sto_ind.get("trend_dir")
+        if cur_trend is not None and sto_trend is not None and cur_trend == sto_trend:
+            score += 5
+        cur_rsi = cur_ind.get("rsi_14")
+        sto_rsi = sto_ind.get("rsi_14")
+        if cur_rsi is not None and sto_rsi is not None:
+            try:
+                if abs(float(cur_rsi) - float(sto_rsi)) <= 10:
+                    score += 3
+            except (TypeError, ValueError):
+                pass
+        cur_ema_diff = cur_ind.get("ema_21_50_diff_atr")
+        sto_ema_diff = sto_ind.get("ema_21_50_diff_atr")
+        if cur_ema_diff is not None and sto_ema_diff is not None:
+            try:
+                if (float(cur_ema_diff) > 0) == (float(sto_ema_diff) > 0):
+                    score += 2
+            except (TypeError, ValueError):
+                pass
+    return min(score, 100)
 
 
 class BrainService:
@@ -362,9 +550,26 @@ class BrainService:
         nodes = list(self.db.scalars(select(BrainNode).order_by(BrainNode.BrainNodeID)).all())
         links = list(self.db.scalars(select(BrainLink).order_by(BrainLink.BrainLinkID)).all())
         wins = [n for n in nodes if n.Status == "WIN" and n.Kind != "TRADE"]
+        # Storage estimate: UTF-8 text payload + rough fixed-column/index
+        # overhead per row (180B/node, 80B/link). Indicative, not page-exact.
+        def _text_bytes(value: Any) -> int:
+            return len(str(value).encode("utf-8")) if value else 0
+
+        node_bytes = sum(
+            180
+            + _text_bytes(n.Title)
+            + _text_bytes(n.RulesText)
+            + _text_bytes(n.TagsJSON)
+            + _text_bytes(n.SourceRef)
+            + _text_bytes(n.Notes)
+            for n in nodes
+        )
+        link_bytes = sum(80 + _text_bytes(link.Relation) for link in links)
         stats = {
             "node_count": len(nodes),
             "link_count": len(links),
+            "storage_bytes_estimate": node_bytes + link_bytes,
+            "avg_node_bytes_estimate": round(node_bytes / len(nodes)) if nodes else 0,
             "win_count": len(wins),
             "candidate_count": len([n for n in nodes if n.Status == "CANDIDATE"]),
             "winning_trade_count": len(
@@ -380,6 +585,115 @@ class BrainService:
         ):
             stats["best_expectancy_r"] = None
         return {"nodes": nodes, "links": links, "stats": stats}
+
+    def _indicator_snapshot(
+        self, symbol_id: int, timeframe: str, cutoff: datetime | None
+    ) -> dict[str, Any] | None:
+        """Exact M15 technical context as of ``cutoff`` (past candles only).
+
+        Reconstructed point-in-time from stored candles up to the entry
+        candle, so the saved scenario describes the market exactly as it
+        looked at entry — never future candles. Returns None on any
+        problem (harvest must never fail because of this detail).
+        """
+        if cutoff is None:
+            return None
+        try:
+            import pandas as pd
+
+            from ai.features.indicators import add_technical_indicators
+            from app.services.analysis.service import AnalysisService
+
+            df = AnalysisService(db=self.db).load_candles_df(
+                symbol_id=symbol_id,
+                timeframe=timeframe or "M15",
+                end_utc=cutoff,
+                limit=200,
+            )
+            if df is None or df.empty or len(df) < 50:
+                return None
+            last = add_technical_indicators(df).iloc[-1]
+            snapshot: dict[str, Any] = {}
+            for col in (
+                "ema_9",
+                "ema_21",
+                "ema_50",
+                "rsi_14",
+                "atr_14",
+                "trend_dir",
+                "ema_21_50_diff_atr",
+                "ema50_dist_atr",
+                "momentum_14_atr",
+                "adx_14",
+                "bollinger_pct_b",
+            ):
+                if col not in last.index:
+                    continue
+                value = last[col]
+                if value is None or (isinstance(value, float) and pd.isna(value)):
+                    snapshot[col] = None
+                elif col == "trend_dir":
+                    snapshot[col] = int(value)
+                else:
+                    snapshot[col] = round(float(value), 4)
+            snapshot["candle_close"] = float(last["close"])
+            snapshot["as_of_utc"] = str(df.iloc[-1]["open_time_utc"])
+            return snapshot
+        except Exception:
+            return None
+
+    # -- scenario recall: "last time this scenario appeared, it won" ----
+    def find_similar_wins(
+        self,
+        current_scenario: dict[str, Any],
+        *,
+        limit: int = 5,
+        min_score: int = RECALL_MIN_SCORE,
+    ) -> dict[str, Any]:
+        """Recall past winning trades whose scenario resembles the current one.
+
+        Scores every stored WIN trade node with :func:`score_scenario_match`
+        and returns those at/above ``min_score``, best first, plus the
+        average expectancy-R of the matches. Advisory only — callers decide
+        whether/how to gate on the result.
+        """
+        matches: list[dict[str, Any]] = []
+        trade_nodes = self.db.scalars(
+            select(BrainNode).where(BrainNode.Status == "WIN", BrainNode.Kind == "TRADE")
+        ).all()
+        for node in trade_nodes:
+            stored = _scenario_of_node(node)
+            score = score_scenario_match(current_scenario, stored)
+            if score is None or score < min_score:
+                continue
+            expectancy = _dec_or_none(node.ExpectancyR)
+            if expectancy is None:
+                expectancy = _dec_or_none(node.NetReturnR)
+            matches.append(
+                {
+                    "brain_node_id": node.BrainNodeID,
+                    "title": node.Title,
+                    "source_ref": node.SourceRef,
+                    "score": score,
+                    "expectancy_r": expectancy,
+                    "net_return_r": _dec_or_none(node.NetReturnR),
+                    "direction": normalize_direction(stored.get("direction")),
+                    "scenario": stored,
+                }
+            )
+        matches.sort(
+            key=lambda m: (-m["score"], -(m["expectancy_r"] or float("-inf")), m["title"])
+        )
+        scored_rs = [m["expectancy_r"] for m in matches if m["expectancy_r"] is not None]
+        avg_r = round(sum(scored_rs) / len(scored_rs), 4) if scored_rs else None
+        return {
+            "found": len(matches) > 0,
+            "match_count": len(matches),
+            "min_score": min_score,
+            "avg_expectancy_r": avg_r,
+            "best_match": matches[0] if matches else None,
+            "matches": matches[:limit],
+        }
 
     # -- harvest proven winners from existing system evidence --------------
     def _find_by_source(self, source_type: str, source_ref: str) -> BrainNode | None:
@@ -832,6 +1146,148 @@ class BrainService:
                         }
                     )
 
+                # Structured entry scenario so a future setup can be matched
+                # against this win ("same scenario as last time").
+                entry_time = trade.OpenedAtUTC or trade.CreatedAtUTC
+                entry_signal = (
+                    self.db.get(TradingSignal, trade.SignalID)
+                    if trade.SignalID is not None
+                    else None
+                )
+                symbol_row = self.db.get(TradingSymbol, trade.SymbolID)
+                scenario_tf = (
+                    entry_signal.DecisionTimeframe if entry_signal else "M15"
+                )
+                entry_price = _dec_or_none(trade.ExecutedPrice) or _dec_or_none(
+                    trade.RequestedPrice
+                )
+                sl_price = _dec_or_none(trade.StopLossPrice)
+                tp_price = _dec_or_none(trade.TakeProfitPrice)
+                lot_size = _dec_or_none(trade.FilledLotSize) or _dec_or_none(
+                    trade.RequestedLotSize
+                )
+                sl_distance = (
+                    round(abs(entry_price - sl_price), 5)
+                    if entry_price is not None and sl_price is not None
+                    else None
+                )
+                tp_distance = (
+                    round(abs(tp_price - entry_price), 5)
+                    if entry_price is not None and tp_price is not None
+                    else None
+                )
+                hold_minutes = None
+                if entry_time is not None and trade.ClosedAtUTC is not None:
+                    hold_minutes = round(
+                        (trade.ClosedAtUTC - entry_time).total_seconds() / 60.0, 2
+                    )
+                scenario: dict[str, Any] = {
+                    "direction": (trade.Direction or "").upper(),
+                    "symbol": symbol_row.SymbolName if symbol_row else None,
+                    "symbol_id": trade.SymbolID,
+                    "model_version": trade.ModelVersion or model_version,
+                    "timeframe": scenario_tf,
+                    "session": session_of_utc(entry_time),
+                    "hour_utc": entry_time.hour if entry_time else None,
+                    "opened_at_utc": str(entry_time) if entry_time else None,
+                    "closed_at_utc": str(trade.ClosedAtUTC)
+                    if trade.ClosedAtUTC
+                    else None,
+                    "hold_minutes": hold_minutes,
+                    "entry_price": entry_price,
+                    "close_price": _dec_or_none(trade.ClosePrice),
+                    "stop_loss_price": sl_price,
+                    "take_profit_price": tp_price,
+                    "sl_distance": sl_distance,
+                    "tp_distance": tp_distance,
+                    "risk_reward_ratio": round(tp_distance / sl_distance, 4)
+                    if sl_distance and tp_distance is not None
+                    else None,
+                    "risk_amount": round(sl_distance * lot_size * 100.0, 4)
+                    if sl_distance is not None and lot_size is not None
+                    else None,
+                    "lot_size": lot_size,
+                    "realized_pnl": pnl,
+                    "realized_r": _demo_trade_r(trade),
+                    "spread_points": entry_signal.SpreadPoints if entry_signal else None,
+                    "buy_probability": _dec_or_none(entry_signal.BuyProbability)
+                    if entry_signal
+                    else None,
+                    "sell_probability": _dec_or_none(entry_signal.SellProbability)
+                    if entry_signal
+                    else None,
+                    "hold_probability": _dec_or_none(entry_signal.HoldProbability)
+                    if entry_signal
+                    else None,
+                    "reference_price": _dec_or_none(entry_signal.ReferencePrice)
+                    if entry_signal
+                    else None,
+                    "signal_candle_open_utc": str(entry_signal.CandleOpenTimeUTC)
+                    if entry_signal
+                    else None,
+                    "signal_risk_eligible": entry_signal.RiskEligible
+                    if entry_signal
+                    else None,
+                    "signal_eligibility_note": entry_signal.EligibilityNote
+                    if entry_signal
+                    else None,
+                    "indicators": self._indicator_snapshot(
+                        trade.SymbolID,
+                        scenario_tf,
+                        entry_signal.CandleOpenTimeUTC if entry_signal else entry_time,
+                    ),
+                    "signal_id": trade.SignalID,
+                    "demo_trade_id": trade.DemoTradeID,
+                    "tags": sorted(set(trade_tags)),
+                }
+                if news_snap is not None:
+                    scenario["news"] = {
+                        "bias": str(news_snap.get("bias") or "NEUTRAL"),
+                        "score": float(news_snap.get("score") or 0.0),
+                        "confidence": float(news_snap.get("confidence") or 0.0),
+                        "mode": str(news_snap.get("mode") or "QUIET"),
+                        "aligned_pillars": int(news_snap.get("aligned_pillars") or 0),
+                        "total_active_pillars": int(
+                            news_snap.get("total_active_pillars") or 0
+                        ),
+                        "reasons": list(news_snap.get("reasons") or [])[:5],
+                    }
+                scenario["fingerprint"] = scenario_fingerprint(scenario)
+                _news = scenario.get("news") or {}
+                _ind = scenario.get("indicators") or {}
+                _ap = _news.get("aligned_pillars", 0)
+                _tp = _news.get("total_active_pillars", 0)
+                scenario["exact_text"] = (
+                    f"{scenario['direction']} {scenario.get('symbol') or 'XAUUSD'} "
+                    f"{scenario_tf} {scenario.get('session') or '?'} "
+                    f"{entry_time.strftime('%H:%M') if entry_time else '?'}UTC "
+                    f"model={scenario['model_version']} entry={entry_price} "
+                    f"SLdist={sl_distance} TPdist={tp_distance} "
+                    f"RR={scenario.get('risk_reward_ratio')} lot={lot_size} "
+                    f"spread={scenario.get('spread_points')} "
+                    f"P(B/S/H)={scenario.get('buy_probability')}/"
+                    f"{scenario.get('sell_probability')}/{scenario.get('hold_probability')} "
+                    f"news={_news.get('bias', 'NEUTRAL')}/{_news.get('mode', 'QUIET')} "
+                    f"pillars={_ap}/{_tp} "
+                    f"RSI={_ind.get('rsi_14')} ATR={_ind.get('atr_14')} "
+                    f"trend={_ind.get('trend_dir')} hold={hold_minutes}min "
+                    f"R={scenario.get('realized_r')} fp={scenario['fingerprint']}"
+                )
+                rules_lines.append(f"Exact scenario: {scenario['exact_text']}")
+                if trade_notes is not None:
+                    try:
+                        notes_payload = json.loads(trade_notes)
+                        notes_payload["scenario"] = scenario
+                        trade_notes = json.dumps(notes_payload)
+                    except (TypeError, ValueError):
+                        trade_notes = json.dumps(
+                            {"type": "scenario_memory", "scenario": scenario}
+                        )
+                else:
+                    trade_notes = json.dumps(
+                        {"type": "scenario_memory", "scenario": scenario}
+                    )
+
                 trade_node, trade_outcome = self._ensure_node(
                     title=(
                         f"Win trade · Demo · {trade.DemoTradeID} · "
@@ -931,6 +1387,79 @@ class BrainService:
                 run_hub_cache[bt.RunID] = hub
 
             pnl = _dec_or_none(bt.NetPnL) or 0.0
+            bt_run = runs_by_id.get(bt.RunID)
+            bt_symbol = (
+                self.db.get(TradingSymbol, bt_run.SymbolID) if bt_run else None
+            )
+            bt_timeframe: Any = None
+            if bt_run is not None:
+                try:
+                    bt_timeframe = json.loads(bt_run.ConfigJSON or "{}").get("timeframe")
+                except (TypeError, ValueError):
+                    bt_timeframe = None
+            bt_entry = _dec_or_none(bt.EntryPrice)
+            bt_sl = _dec_or_none(bt.StopLossPrice)
+            bt_tp = _dec_or_none(bt.TakeProfitPrice)
+            bt_sl_dist = (
+                round(abs(bt_entry - bt_sl), 5)
+                if bt_entry is not None and bt_sl is not None
+                else None
+            )
+            bt_tp_dist = (
+                round(abs(bt_tp - bt_entry), 5)
+                if bt_entry is not None and bt_tp is not None
+                else None
+            )
+            bt_scenario: dict[str, Any] = {
+                "direction": (bt.Direction or "").upper(),
+                "symbol": bt_symbol.SymbolName if bt_symbol else None,
+                "symbol_id": bt_run.SymbolID if bt_run else None,
+                "strategy_name": bt_run.StrategyName if bt_run else None,
+                "model_version": bt_run.StrategyName if bt_run else None,
+                "timeframe": bt_timeframe,
+                "session": session_of_utc(bt.EntryTimeUTC),
+                "hour_utc": bt.EntryTimeUTC.hour if bt.EntryTimeUTC else None,
+                "entry_time_utc": str(bt.EntryTimeUTC),
+                "signal_time_utc": str(bt.SignalTimeUTC),
+                "exit_time_utc": str(bt.ExitTimeUTC),
+                "hold_minutes": round(
+                    (bt.ExitTimeUTC - bt.EntryTimeUTC).total_seconds() / 60.0, 2
+                )
+                if bt.EntryTimeUTC and bt.ExitTimeUTC
+                else None,
+                "entry_price": bt_entry,
+                "exit_price": _dec_or_none(bt.ExitPrice),
+                "stop_loss_price": bt_sl,
+                "take_profit_price": bt_tp,
+                "sl_distance": bt_sl_dist,
+                "tp_distance": bt_tp_dist,
+                "risk_reward_ratio": round(bt_tp_dist / bt_sl_dist, 4)
+                if bt_sl_dist and bt_tp_dist is not None
+                else None,
+                "lot_size": _dec_or_none(bt.LotSize),
+                "exit_reason": bt.ExitReason,
+                "gross_pnl": _dec_or_none(bt.GrossPnL),
+                "spread_cost": _dec_or_none(bt.SpreadCost),
+                "slippage_cost": _dec_or_none(bt.SlippageCost),
+                "commission_cost": _dec_or_none(bt.CommissionCost),
+                "net_pnl": pnl,
+                "realized_pnl": pnl,
+                "run_id": bt.RunID,
+                "tags": ["backtest", "win-trade"],
+            }
+            bt_scenario["fingerprint"] = scenario_fingerprint(bt_scenario)
+            bt_scenario["exact_text"] = (
+                f"{bt_scenario['direction']} {bt_scenario.get('symbol') or 'XAUUSD'} "
+                f"{bt_timeframe or '?'} {bt_scenario.get('session') or '?'} "
+                f"{bt.EntryTimeUTC.strftime('%H:%M') if bt.EntryTimeUTC else '?'}UTC "
+                f"strategy={bt_scenario.get('strategy_name')} entry={bt_entry} "
+                f"exit={bt_scenario['exit_price']} SLdist={bt_sl_dist} "
+                f"TPdist={bt_tp_dist} RR={bt_scenario.get('risk_reward_ratio')} "
+                f"lot={bt_scenario.get('lot_size')} exit={bt.ExitReason} "
+                f"hold={bt_scenario.get('hold_minutes')}min PnL={pnl:.2f} "
+                f"fp={bt_scenario['fingerprint']}"
+            )
+            bt_notes = json.dumps({"type": "scenario_memory", "scenario": bt_scenario})
             trade_node, trade_outcome = self._ensure_node(
                 title=(
                     f"Win trade · Backtest #{bt.RunID} · "
@@ -951,9 +1480,11 @@ class BrainService:
                     f"Winning backtest trade from run #{bt.RunID}: "
                     f"{bt.Direction} {float(bt.EntryPrice):.2f} -> "
                     f"{float(bt.ExitPrice):.2f}, net PnL ${pnl:.2f} "
-                    f"({bt.EntryTimeUTC.isoformat()} to {bt.ExitTimeUTC.isoformat()})."
+                    f"({bt.EntryTimeUTC.isoformat()} to {bt.ExitTimeUTC.isoformat()}).\n"
+                    f"Exact scenario: {bt_scenario['exact_text']}"
                 ),
                 node_cache=node_cache,
+                notes=bt_notes,
             )
             tally(trade_outcome)
             if trade_outcome == "created":

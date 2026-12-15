@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
@@ -16,13 +17,36 @@ from app.models.market_data import MarketCandle
 from app.models.signals import TradingSignal
 from app.models.system import AppSetting, SystemLog
 from app.services.analysis.service import TIMEFRAMES, AnalysisService
+from app.services.brain.service import (
+    BrainService,
+    _dec_or_none,
+    _scenario_of_node,
+    normalize_direction,
+    scenario_fingerprint,
+    session_of_utc,
+)
 from app.services.market_data.ingestion import MarketDataIngestionService
 from app.services.risk.service import RiskService
+from app.services.signals.confluence import evaluate_confluence
 from trading.risk.engine import is_market_open_utc
 
 logger = logging.getLogger(__name__)
 
 KEY_SIGNALS_SECOND_BRAIN = "signals.use_second_brain"
+KEY_ENGINE_MODE = "signals.engine_mode"
+KEY_CONFLUENCE_GATE = "signals.confluence_gate"
+
+#: Signal engine modes — the single source of truth for which decider
+#: (AI model, Second Brain, or both) drives signal generation *and* the
+#: execution-time recheck. ``signals.use_second_brain`` is kept as a legacy
+#: mirror (true unless AI_ONLY) so older readers keep working.
+ENGINE_MODES = ("AI_ONLY", "BRAIN_ONLY", "BOTH")
+
+#: BRAIN_ONLY aggregate fallback: a direction needs at least this many
+#: evidence-bearing past wins, and its average evidence must beat the
+#: opposite direction by at least this relative margin, otherwise HOLD.
+BRAIN_ONLY_MIN_WINS = 10
+BRAIN_ONLY_MIN_EDGE = 0.10
 
 
 def _utc_now() -> datetime:
@@ -39,11 +63,62 @@ class SignalEngineService:
     def __init__(self, db: Session) -> None:
         self.db = db
 
-    def is_second_brain_enabled(self) -> bool:
+    def _legacy_second_brain_enabled(self) -> bool:
         row = self.db.scalar(
             select(AppSetting).where(AppSetting.SettingKey == KEY_SIGNALS_SECOND_BRAIN)
         )
         return bool(row and (row.SettingValue or "").strip().lower() == "true")
+
+    def get_engine_mode(self) -> str:
+        """Current decider mode: AI_ONLY, BRAIN_ONLY, or BOTH.
+
+        Reads ``signals.engine_mode``; when unset, derives from the legacy
+        ``signals.use_second_brain`` toggle (true -> BOTH, else AI_ONLY) so
+        existing installations keep their previous behaviour.
+        """
+        row = self.db.scalar(
+            select(AppSetting).where(AppSetting.SettingKey == KEY_ENGINE_MODE)
+        )
+        mode = (row.SettingValue or "").strip().upper() if row else ""
+        if mode in ENGINE_MODES:
+            return mode
+        return "BOTH" if self._legacy_second_brain_enabled() else "AI_ONLY"
+
+    def is_second_brain_enabled(self) -> bool:
+        """True when the Second Brain participates in decisions (BRAIN_ONLY/BOTH)."""
+        return self.get_engine_mode() in ("BRAIN_ONLY", "BOTH")
+
+    def _confluence_gate_enabled(self) -> bool:
+        """Exact-fit entry gate (fundamentals/SMC-ICT checks). Default ON.
+
+        Set ``signals.confluence_gate=false`` to bypass (decider modes then
+        behave exactly as before this gate existed).
+        """
+        row = self.db.scalar(
+            select(AppSetting).where(AppSetting.SettingKey == KEY_CONFLUENCE_GATE)
+        )
+        if row is None:
+            return True
+        return (row.SettingValue or "").strip().lower() != "false"
+
+    def _current_news_bias(self, as_of: datetime) -> str | None:
+        try:
+            from app.services.news.bias import NewsBiasService
+
+            snap = NewsBiasService(db=self.db).get_current_bias(as_of_utc=as_of)
+            return str(snap.get("bias") or "NEUTRAL")
+        except Exception:
+            return None
+
+    def _upsert_setting(self, key: str, value: str, description: str) -> None:
+        row = self.db.scalar(select(AppSetting).where(AppSetting.SettingKey == key))
+        if row is None:
+            self.db.add(
+                AppSetting(SettingKey=key, SettingValue=value, Description=description)
+            )
+        else:
+            row.SettingValue = value
+            row.UpdatedAtUTC = _utc_now()
 
     def get_second_brain_status(self) -> dict[str, Any]:
         wins = list(
@@ -57,36 +132,57 @@ class SignalEngineService:
             (float(w.ExpectancyR) for w in wins if w.ExpectancyR is not None),
             default=None,
         )
+        recall_trade_count = len(
+            list(
+                self.db.scalars(
+                    select(BrainNode).where(
+                        BrainNode.Status == "WIN", BrainNode.Kind == "TRADE"
+                    )
+                ).all()
+            )
+        )
+        mode = self.get_engine_mode()
         return {
-            "enabled": self.is_second_brain_enabled(),
+            "mode": mode,
+            "enabled": mode != "AI_ONLY",
             "win_strategy_count": len(wins),
             "best_expectancy_r": best_exp,
             "matching_win_strategies": [w.Title for w in wins[:5]],
+            "recall_trade_count": recall_trade_count,
         }
 
-    def set_second_brain_enabled(self, enabled: bool) -> dict[str, Any]:
-        row = self.db.scalar(
-            select(AppSetting).where(AppSetting.SettingKey == KEY_SIGNALS_SECOND_BRAIN)
-        )
-        val = "true" if enabled else "false"
-        if row is None:
-            self.db.add(
-                AppSetting(
-                    SettingKey=KEY_SIGNALS_SECOND_BRAIN,
-                    SettingValue=val,
-                    Description="Require Second Brain WIN strategy confirmation on signals",
-                )
+    def set_engine_mode(self, mode: str) -> dict[str, Any]:
+        """Set the decider mode everywhere it is read (signals + execution).
+
+        Writes ``signals.engine_mode`` and mirrors it into the legacy
+        ``signals.use_second_brain`` key (true unless AI_ONLY).
+        """
+        normalized = str(mode or "").strip().upper()
+        if normalized not in ENGINE_MODES:
+            raise ValueError(
+                f"Invalid engine mode '{mode}'. Expected one of: {', '.join(ENGINE_MODES)}."
             )
-        else:
-            row.SettingValue = val
-            row.UpdatedAtUTC = _utc_now()
+        self._upsert_setting(
+            KEY_ENGINE_MODE,
+            normalized,
+            "Signal decider mode: AI_ONLY, BRAIN_ONLY, or BOTH",
+        )
+        self._upsert_setting(
+            KEY_SIGNALS_SECOND_BRAIN,
+            "true" if normalized != "AI_ONLY" else "false",
+            "Legacy mirror of signals.engine_mode (Second Brain participates unless AI_ONLY)",
+        )
         self._log_system_event(
             "INFO",
-            f"Signal Engine Second Brain filter {'enabled' if enabled else 'disabled'}.",
-            {"enabled": enabled},
+            f"Signal Engine mode set to {normalized}.",
+            {"mode": normalized},
         )
         self.db.commit()
         return self.get_second_brain_status()
+
+    def set_second_brain_enabled(self, enabled: bool) -> dict[str, Any]:
+        """Legacy toggle kept for compatibility: on -> BOTH, off -> AI_ONLY."""
+        return self.set_engine_mode("BOTH" if enabled else "AI_ONLY")
 
     def _check_second_brain_confirmation(self, direction: str) -> tuple[bool, str]:
         """Check if at least one proven WIN strategy in Second Brain supports direction."""
@@ -115,6 +211,258 @@ class SignalEngineService:
         top = matched[0]
         exp_txt = f"{float(top.ExpectancyR):.2f}R" if top.ExpectancyR is not None else "WIN"
         return True, f"SECOND_BRAIN_CONFIRMED ({top.Title[:45]} · {exp_txt})"
+
+    @staticmethod
+    def _indicators_from_row(row: Any) -> dict[str, Any] | None:
+        """Exact technical snapshot from a feature row (M15 indicator cols)."""
+        if row is None:
+            return None
+        snapshot: dict[str, Any] = {}
+        for col in (
+            "ema_9",
+            "ema_21",
+            "ema_50",
+            "rsi_14",
+            "atr_14",
+            "trend_dir",
+            "ema_21_50_diff_atr",
+            "ema50_dist_atr",
+            "momentum_14_atr",
+            "adx_14",
+            "bollinger_pct_b",
+        ):
+            try:
+                value = row[col] if col in row else None
+            except Exception:
+                value = None
+            if value is None:
+                snapshot[col] = None
+                continue
+            try:
+                fvalue = float(value)
+            except (TypeError, ValueError):
+                snapshot[col] = None
+                continue
+            if fvalue != fvalue:  # NaN
+                snapshot[col] = None
+            elif col == "trend_dir":
+                snapshot[col] = int(fvalue)
+            else:
+                snapshot[col] = round(fvalue, 4)
+        return snapshot if any(v is not None for v in snapshot.values()) else None
+
+    def _build_current_scenario(
+        self, pred: Any, model_version: str, indicators: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Structured scenario of the setup being evaluated, for brain recall.
+
+        Mirrors the ``scenario`` saved on harvested winning trades so past
+        and current setups can be scored against each other.
+        """
+        scenario: dict[str, Any] = {
+            "direction": pred.final_signal,
+            "model_version": model_version,
+            "timeframe": "M15",
+            "session": session_of_utc(pred.decision_time_utc),
+            "hour_utc": pred.decision_time_utc.hour,
+            "spread_points": pred.spread_points,
+            "buy_probability": float(pred.buy_probability),
+            "sell_probability": float(pred.sell_probability),
+            "hold_probability": float(pred.hold_probability),
+            "reference_price": float(pred.reference_price),
+            "candle_open_time_utc": str(pred.candle_open_time_utc),
+            "indicators": indicators,
+        }
+        try:
+            from app.services.news.bias import NewsBiasService
+
+            snap = NewsBiasService(db=self.db).get_current_bias(
+                as_of_utc=pred.decision_time_utc
+            )
+            scenario["news"] = {
+                "bias": str(snap.get("bias") or "NEUTRAL"),
+                "score": float(snap.get("score") or 0.0),
+                "confidence": float(snap.get("confidence") or 0.0),
+                "mode": str(snap.get("mode") or "QUIET"),
+                "aligned_pillars": int(snap.get("aligned_pillars") or 0),
+                "total_active_pillars": int(snap.get("total_active_pillars") or 0),
+                "reasons": list(snap.get("reasons") or [])[:5],
+            }
+        except Exception:
+            scenario["news"] = None
+        scenario["fingerprint"] = scenario_fingerprint(scenario)
+        return scenario
+
+    def _scenario_from_stored_signal(self, signal: TradingSignal) -> dict[str, Any]:
+        """Rebuild the exact scenario of an already-stored signal row.
+
+        Used by execution-time brain rechecks: everything comes from the
+        persisted signal (probabilities, spread, timeframe, times), with
+        the news snapshot reconstructed as of the signal's prediction
+        time. Indicators are not stored on the signal row, so they stay
+        None here — scoring handles that gracefully.
+        """
+        tf = signal.DecisionTimeframe or "M15"
+        tf_minutes = 15
+        try:
+            tf_minutes = int(str(tf).rstrip("MmHh")) or 15
+            if str(tf).upper().endswith("H"):
+                tf_minutes *= 60
+        except (TypeError, ValueError):
+            tf_minutes = 15
+        decision_time = signal.CandleOpenTimeUTC + timedelta(minutes=tf_minutes)
+        scenario: dict[str, Any] = {
+            "direction": signal.FinalSignal,
+            "model_version": signal.ModelVersion,
+            "timeframe": tf,
+            "session": session_of_utc(decision_time),
+            "hour_utc": decision_time.hour,
+            "spread_points": signal.SpreadPoints,
+            "buy_probability": float(signal.BuyProbability),
+            "sell_probability": float(signal.SellProbability),
+            "hold_probability": float(signal.HoldProbability),
+            "reference_price": float(signal.ReferencePrice),
+            "candle_open_time_utc": str(signal.CandleOpenTimeUTC),
+            "prediction_time_utc": str(signal.PredictionTimeUTC),
+            "indicators": None,
+            "signal_id": signal.SignalID,
+        }
+        try:
+            from app.services.news.bias import NewsBiasService
+
+            snap = NewsBiasService(db=self.db).get_current_bias(
+                as_of_utc=signal.PredictionTimeUTC or decision_time
+            )
+            scenario["news"] = {
+                "bias": str(snap.get("bias") or "NEUTRAL"),
+                "score": float(snap.get("score") or 0.0),
+                "confidence": float(snap.get("confidence") or 0.0),
+                "mode": str(snap.get("mode") or "QUIET"),
+                "aligned_pillars": int(snap.get("aligned_pillars") or 0),
+                "total_active_pillars": int(snap.get("total_active_pillars") or 0),
+                "reasons": list(snap.get("reasons") or [])[:5],
+            }
+        except Exception:
+            scenario["news"] = None
+        scenario["fingerprint"] = scenario_fingerprint(scenario)
+        return scenario
+
+    def _recall_similar_wins(self, scenario: dict[str, Any]) -> dict[str, Any]:
+        """Recall past winning trades with a similar scenario (advisory)."""
+        try:
+            return BrainService(db=self.db).find_similar_wins(scenario)
+        except Exception as exc:
+            logger.warning("Second Brain scenario recall failed: %s", exc)
+            return {
+                "found": False,
+                "match_count": 0,
+                "avg_expectancy_r": None,
+                "best_match": None,
+                "matches": [],
+                "error": str(exc),
+            }
+
+    def _brain_only_decision(
+        self, base_scenario: dict[str, Any]
+    ) -> tuple[str | None, str, dict[str, Any]]:
+        """Decide BUY/SELL/HOLD from Second Brain memory alone (no AI vote).
+
+        1. Context recall: probe both directions with the current scenario
+           (``find_similar_wins``, score >= 50). A single found direction
+           wins; if both found, higher best score, then higher avg R.
+        2. Aggregate fallback (older stored wins carry direction only, so
+           they can never reach a context score): per direction, average
+           the evidence of past winning trades (R when stored, else the
+           PnL parsed from the win title — backtest wins are stored in $).
+           A direction needs >= ``BRAIN_ONLY_MIN_WINS`` evidence wins and
+           must beat the opposite average by >= ``BRAIN_ONLY_MIN_EDGE``
+           relative, otherwise HOLD (no trustworthy brain edge).
+        """
+        probes: dict[str, dict[str, Any]] = {}
+        for direction in ("BUY", "SELL"):
+            scenario = dict(base_scenario)
+            scenario["direction"] = direction
+            scenario["fingerprint"] = scenario_fingerprint(scenario)
+            probes[direction] = self._recall_similar_wins(scenario)
+
+        def _probe_key(direction: str) -> tuple[int, float]:
+            recall = probes[direction]
+            best = recall.get("best_match") or {}
+            avg = recall.get("avg_expectancy_r")
+            return (int(best.get("score") or 0), float(avg) if avg is not None else 0.0)
+
+        found = [
+            d
+            for d in ("BUY", "SELL")
+            if probes[d].get("found") and probes[d].get("best_match")
+        ]
+        details: dict[str, Any] = {"context": probes}
+        if found:
+            ranked = sorted(found, key=_probe_key, reverse=True)
+            if len(ranked) == 2 and _probe_key(ranked[0]) == _probe_key(ranked[1]):
+                return None, "BRAIN_ONLY_AMBIGUOUS (context recall tied both directions)", details
+            winner = ranked[0]
+            recall = probes[winner]
+            best = recall["best_match"]
+            avg_txt = (
+                f"{float(recall['avg_expectancy_r']):+.2f}R"
+                if recall.get("avg_expectancy_r") is not None
+                else "n/a"
+            )
+            note = (
+                f"BRAIN_ONLY_CTX {winner} (recall n={recall['match_count']} "
+                f"best={str(best['title'])[:30]} ({best['score']}/100, avg {avg_txt}))"
+            )
+            return winner, note, details
+
+        evidence: dict[str, list[float]] = {"BUY": [], "SELL": []}
+        win_nodes = self.db.scalars(
+            select(BrainNode).where(BrainNode.Status == "WIN", BrainNode.Kind == "TRADE")
+        ).all()
+        for node in win_nodes:
+            direction = normalize_direction(_scenario_of_node(node).get("direction"))
+            if direction not in evidence:
+                continue
+            value = _dec_or_none(node.ExpectancyR)
+            if value is None:
+                value = _dec_or_none(node.NetReturnR)
+            if value is None:
+                match = re.search(r"([+-])\$([\d.]+)", node.Title or "")
+                if match:
+                    value = float(match.group(2)) * (1.0 if match.group(1) == "+" else -1.0)
+            if value is not None:
+                evidence[direction].append(float(value))
+
+        def _avg(direction: str) -> float | None:
+            values = evidence[direction]
+            return round(sum(values) / len(values), 4) if values else None
+
+        aggregates = {
+            d: {"n": len(evidence[d]), "avg": _avg(d)} for d in ("BUY", "SELL")
+        }
+        details["aggregate"] = aggregates
+        summary = (
+            f"BUY n={aggregates['BUY']['n']} avg={aggregates['BUY']['avg']} "
+            f"vs SELL n={aggregates['SELL']['n']} avg={aggregates['SELL']['avg']}"
+        )
+        eligible = [
+            d
+            for d in ("BUY", "SELL")
+            if aggregates[d]["n"] >= BRAIN_ONLY_MIN_WINS
+            and aggregates[d]["avg"] is not None
+            and aggregates[d]["avg"] > 0
+        ]
+        if len(eligible) == 2:
+            winner = max(eligible, key=lambda d: float(aggregates[d]["avg"]))  # type: ignore[arg-type]
+            loser = "SELL" if winner == "BUY" else "BUY"
+            winner_avg = float(aggregates[winner]["avg"])  # type: ignore[arg-type]
+            loser_avg = float(aggregates[loser]["avg"])  # type: ignore[arg-type]
+            if winner_avg >= loser_avg * (1.0 + BRAIN_ONLY_MIN_EDGE):
+                return winner, f"BRAIN_ONLY_AGG {winner} ({summary})", details
+            return None, f"BRAIN_ONLY_AMBIGUOUS ({summary})", details
+        if len(eligible) == 1:
+            return eligible[0], f"BRAIN_ONLY_AGG {eligible[0]} ({summary})", details
+        return None, f"BRAIN_ONLY_NO_MATCH ({summary})", details
 
     def _log_system_event(
         self,
@@ -247,27 +595,94 @@ class SignalEngineService:
         if stop_status.get("active"):
             blockers.append("EMERGENCY_STOP_ACTIVE")
 
+        # Decider mode (single source of truth, also honoured at execution):
+        #  AI_ONLY    - AI predictor alone decides (probabilities/thresholds).
+        #  BRAIN_ONLY - Second Brain memory alone decides the direction;
+        #               AI probabilities are still recorded on the signal
+        #               for transparency but never vote on direction.
+        #  BOTH       - AI decides, Second Brain WIN confirmation gates it.
+        engine_mode = self.get_engine_mode()
         brain_note: str | None = None
-        if pred.final_signal in ("BUY", "SELL") and self.is_second_brain_enabled():
+        final_signal = pred.final_signal
+        if engine_mode == "BRAIN_ONLY":
+            brain_dir, brain_note, _brain_details = self._brain_only_decision(
+                self._build_current_scenario(
+                    pred,
+                    model_row.ModelVersion,
+                    indicators=self._indicators_from_row(
+                        mtf_df.iloc[-1] if not mtf_df.empty else None
+                    ),
+                )
+            )
+            final_signal = brain_dir or "HOLD"
+        elif pred.final_signal in ("BUY", "SELL") and engine_mode == "BOTH":
             brain_ok, brain_msg = self._check_second_brain_confirmation(pred.final_signal)
             if not brain_ok:
                 blockers.append(brain_msg)
             else:
                 brain_note = brain_msg
+                # Scenario recall: has this setup won before? Advisory —
+                # recorded on the signal, never blocks on its own (a new
+                # scenario legitimately has no past win yet).
+                recall = self._recall_similar_wins(
+                    self._build_current_scenario(
+                        pred,
+                        model_row.ModelVersion,
+                        indicators=self._indicators_from_row(
+                            mtf_df.iloc[-1] if not mtf_df.empty else None
+                        ),
+                    )
+                )
+                if recall.get("found") and recall.get("best_match"):
+                    best = recall["best_match"]
+                    avg_txt = (
+                        f"{float(recall['avg_expectancy_r']):+.2f}R"
+                        if recall.get("avg_expectancy_r") is not None
+                        else "n/a"
+                    )
+                    brain_note += (
+                        f" · RECALL n={recall['match_count']} "
+                        f"best={str(best['title'])[:30]} ({best['score']}/100, avg {avg_txt})"
+                    )
+                else:
+                    brain_note += " · RECALL_NONE"
 
-        if pred.final_signal == "HOLD":
+        # Exact-fit confluence gate (all modes): the fundamentals/SMC-ICT
+        # checks must align with the decided direction — any core check
+        # fighting, or too few aligned checks, blocks the entry instead of
+        # force-fitting a trade. Verdict is always recorded on the signal.
+        confluence_note: str | None = None
+        if final_signal in ("BUY", "SELL") and self._confluence_gate_enabled():
+            conf = evaluate_confluence(
+                final_signal,
+                candles_by_tf,
+                mtf_df,
+                self._current_news_bias(pred.decision_time_utc),
+                pred.decision_time_utc,
+            )
+            confluence_note = conf.note
+            if conf.verdict != "OK":
+                blockers.append(conf.note)
+
+        if final_signal == "HOLD":
             risk_eligible = False
             signal_status = "GENERATED"
-            note = "; ".join(blockers) if blockers else "HOLD_SIGNAL"
+            note_parts = list(blockers) + ([brain_note] if brain_note else [])
+            note = "; ".join(note_parts) if note_parts else "HOLD_SIGNAL"
         else:
             risk_eligible = len(blockers) == 0
             signal_status = "GENERATED" if risk_eligible else "BLOCKED_INELIGIBLE"
             if blockers:
                 note = "; ".join(blockers)
-            elif brain_note:
-                note = f"ELIGIBLE; {brain_note}"
             else:
-                note = "ELIGIBLE"
+                eligible_parts = [
+                    p for p in (brain_note, confluence_note) if p
+                ]
+                note = (
+                    f"ELIGIBLE; {'; '.join(eligible_parts)}"
+                    if eligible_parts
+                    else "ELIGIBLE"
+                )
 
         signal_row = TradingSignal(
             SymbolID=symbol_id,
@@ -281,7 +696,7 @@ class SignalEngineService:
             BuyProbability=_dec(pred.buy_probability, 6),
             SellProbability=_dec(pred.sell_probability, 6),
             HoldProbability=_dec(pred.hold_probability, 6),
-            FinalSignal=pred.final_signal,
+            FinalSignal=final_signal,
             SignalStatus=signal_status,
             RiskEligible=risk_eligible,
             EligibilityNote=note[:500] if note else None,

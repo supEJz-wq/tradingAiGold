@@ -93,6 +93,12 @@ def fit_isotonic_calibration(
     return IsotonicCalibratedModel(base_model=base_model, calibrators=calibrators)
 
 
+#: Threshold assigned to a direction whose best validation LCB expectancy is
+#: non-positive (see ``sweep_thresholds``). Deliberately above the sweep
+#: candidate range so the direction effectively never fires live.
+DISABLED_THRESHOLD = 0.99
+
+
 def _direction_score(returns: np.ndarray) -> float:
     """Lower-confidence-bound expectancy: mean minus one standard error."""
     if len(returns) == 0:
@@ -118,6 +124,11 @@ def sweep_thresholds(
     the continuous ``long_r``/``short_r`` columns, scoring candidates by the
     lower confidence bound of mean R so tiny-sample extremes cannot win.
     Returns ``(buy_threshold, sell_threshold, margin, details)``.
+
+    Guard: a direction whose best LCB expectancy is non-positive is
+    disabled (``DISABLED_THRESHOLD``) instead of shipping the least-bad
+    losing threshold — otherwise live signals fire constantly on a side
+    with no edge (e.g. sell at 0.35 with −0.27R validation expectancy).
     """
     if candidates is None:
         candidates = np.round(np.arange(0.35, 0.851, 0.05), 2)
@@ -168,9 +179,13 @@ def sweep_thresholds(
                 "trade_count": 0,
                 "expectancy_r": None,
                 "fallback": True,
+                "disabled": False,
             }
         else:
             score, thr, margin, n_trades, expectancy = best
+            disabled = score <= 0
+            if disabled:
+                thr, margin = DISABLED_THRESHOLD, 0.0
             chosen[direction] = (thr, margin)
             details["directions"][direction] = {
                 "threshold": thr,
@@ -179,6 +194,7 @@ def sweep_thresholds(
                 "expectancy_r": round(expectancy, 4),
                 "score_lcb_r": round(score, 4),
                 "fallback": False,
+                "disabled": disabled,
             }
 
     buy_thr, buy_margin = chosen["BUY"]

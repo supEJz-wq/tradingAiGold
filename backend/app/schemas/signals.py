@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -67,6 +68,9 @@ class MonitorStatusResponse(BaseModel):
     running: bool
     symbol_id: int | None = None
     poll_interval_seconds: int
+    sync_from_mt5: bool = False
+    buy_threshold: float | None = None
+    sell_threshold: float | None = None
     last_run_utc: datetime | None = None
     last_error: str | None = None
     cycles_completed: int
@@ -78,9 +82,15 @@ class SignalsSecondBrainToggleRequest(BaseModel):
     enabled: bool
 
 
+class SignalEngineModeRequest(BaseModel):
+    mode: Literal["AI_ONLY", "BRAIN_ONLY", "BOTH"]
+
+
 class SignalsSecondBrainStatusResponse(BaseModel):
+    mode: str = "AI_ONLY"
     enabled: bool
     win_strategy_count: int
     best_expectancy_r: float | None = None
     matching_win_strategies: list[str] = Field(default_factory=list)
+    recall_trade_count: int = 0
 

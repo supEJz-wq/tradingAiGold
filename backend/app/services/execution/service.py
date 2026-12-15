@@ -205,26 +205,77 @@ class DemoExecutionService:
         return self.get_status()
 
     def is_second_brain_learning_enabled(self) -> bool:
-        val = self._get_setting(KEY_SECOND_BRAIN_LEARNING)
-        return (val or "").strip().lower() == "true"
+        """Win recording into the Second Brain is automatic and always on.
+
+        The decision (AI_ONLY / BRAIN_ONLY / BOTH) lives only in Signals;
+        it never gated *recording*. Kept for API/status compatibility —
+        the legacy ``demo.second_brain_learning_enabled`` setting is ignored.
+        """
+        return True
 
     def set_second_brain_learning(self, enabled: bool) -> dict[str, Any]:
+        """Deprecated toggle endpoint: recording stays always-on."""
         self._upsert_setting(
             KEY_SECOND_BRAIN_LEARNING,
-            "true" if enabled else "false",
-            "Auto-harvest closed demo trades into Second Brain memory",
+            "true",
+            "Auto-harvest closed demo trades into Second Brain memory (automatic, always on)",
         )
         self._log_system(
             "INFO",
-            (
-                "Second Brain learning mode enabled for demo trading."
-                if enabled
-                else "Second Brain learning mode disabled for demo trading."
-            ),
-            {"enabled": enabled},
+            "Second Brain win recording is automatic (always on); legacy learning toggle ignored.",
+            {"enabled": True, "requested": enabled},
         )
         self.db.commit()
         return self.get_status()
+
+    def _recheck_second_brain(
+        self, signal: TradingSignal
+    ) -> tuple[bool, str, dict[str, Any] | None]:
+        """Re-ask the decider at execution time, before any trade plan.
+
+        Honours the current engine mode (``signals.engine_mode``) so a mode
+        or memory change between signal creation and execution is applied,
+        matching the rule used at signal time:
+        - AI_ONLY: no brain check.
+        - BRAIN_ONLY: brain memory alone must still decide this direction.
+        - BOTH: WIN-strategy confirmation is the hard gate; scenario
+          recall is advisory and recorded in the returned message.
+        """
+        if signal.FinalSignal not in ("BUY", "SELL"):
+            return True, "SECOND_BRAIN_RECHECK_SKIP (non-directional signal)", None
+        from app.services.signals.service import SignalEngineService
+
+        svc = SignalEngineService(db=self.db)
+        engine_mode = svc.get_engine_mode()
+        if engine_mode == "AI_ONLY":
+            return True, "SECOND_BRAIN_RECHECK_OFF (AI_ONLY mode)", None
+        if engine_mode == "BRAIN_ONLY":
+            brain_dir, brain_msg, brain_details = svc._brain_only_decision(
+                svc._scenario_from_stored_signal(signal)
+            )
+            context = (brain_details or {}).get("context") or {}
+            recall = context.get(signal.FinalSignal)
+            if brain_dir != signal.FinalSignal:
+                return False, f"BRAIN_ONLY_RECHECK_BLOCKED ({brain_msg})", recall
+            return True, f"BRAIN_ONLY_RECHECK_OK ({brain_msg})", recall
+        ok, brain_msg = svc._check_second_brain_confirmation(signal.FinalSignal)
+        if not ok:
+            return False, brain_msg, None
+        recall = svc._recall_similar_wins(svc._scenario_from_stored_signal(signal))
+        if recall.get("found") and recall.get("best_match"):
+            best = recall["best_match"]
+            avg_txt = (
+                f"{float(recall['avg_expectancy_r']):+.2f}R"
+                if recall.get("avg_expectancy_r") is not None
+                else "n/a"
+            )
+            brain_msg += (
+                f" · RECALL n={recall['match_count']} "
+                f"best={str(best['title'])[:30]} ({best['score']}/100, avg {avg_txt})"
+            )
+        else:
+            brain_msg += " · RECALL_NONE"
+        return True, brain_msg, recall
 
     def get_news_trading_mode(self) -> str:
         raw = (self._get_setting(KEY_NEWS_TRADING_MODE) or "OFF").strip().upper()
@@ -368,6 +419,27 @@ class DemoExecutionService:
         )
         if existing_trade is not None:
             raise ValueError(f"Duplicate execution blocked for {idempotency_key}.")
+
+        # Second Brain recheck BEFORE building the trade plan (SL/TP/lot):
+        # honours the toggle/memory as they are now, not as they were when
+        # the signal was created. No-op when the toggle is OFF.
+        brain_ok, brain_msg, brain_recall = self._recheck_second_brain(signal)
+        self._log_system(
+            "INFO" if brain_ok else "WARNING",
+            f"Second Brain recheck for signal {signal.SignalID}: {brain_msg}",
+            {
+                "signal_id": signal.SignalID,
+                "direction": signal.FinalSignal,
+                "recall_matches": (brain_recall or {}).get("match_count"),
+                "approved": brain_ok,
+            },
+        )
+        self.db.commit()
+        if not brain_ok:
+            raise RuntimeError(
+                f"Second Brain recheck blocked execution for signal "
+                f"{signal.SignalID}: {brain_msg}"
+            )
 
         # Estimate ATR from stored M15 candles to construct mandatory SL/TP distances.
         analysis = AnalysisService(db=self.db)
@@ -635,7 +707,7 @@ class DemoExecutionService:
 
         self.db.commit()
 
-        if reconciled_closed > 0 and self.is_second_brain_learning_enabled():
+        if reconciled_closed > 0:
             try:
                 from app.services.brain.service import BrainService
 
@@ -713,6 +785,37 @@ class DemoExecutionService:
             {"position_ticket": position_ticket, "reason": reason},
         )
         self.db.commit()
+
+        # Manual closes bypass reconcile's OPEN-scan (the row is already
+        # CLOSED above), so harvest explicitly here. Win recording is
+        # automatic: harvest_wins() only ever creates WIN nodes for
+        # profitable closed trades, whatever the decider mode.
+        if trade_row is not None:
+            try:
+                from app.services.brain.service import BrainService
+
+                harvest_result = BrainService(db=self.db).harvest_wins()
+                self._log_system(
+                    "INFO",
+                    "Second Brain synced after manual demo close.",
+                    {
+                        "position_ticket": position_ticket,
+                        "winning_trades_created": harvest_result.get(
+                            "winning_trades_created", 0
+                        ),
+                        "updated_nodes": harvest_result.get("updated_nodes", 0),
+                    },
+                )
+                self.db.commit()
+            except Exception as exc:
+                self.db.rollback()
+                self._log_system(
+                    "WARNING",
+                    f"Second Brain auto-sync failed after manual close: {exc}",
+                    {"position_ticket": position_ticket},
+                )
+                self.db.commit()
+
         return {
             "closed": True,
             "position_ticket": position_ticket,

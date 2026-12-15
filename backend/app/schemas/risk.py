@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 class RiskConfigSchema(BaseModel):
     max_risk_per_trade_pct: float = Field(default=0.0025, gt=0.0, le=0.01)
-    max_concurrent_positions: int = Field(default=1, ge=1, le=3)
+    max_concurrent_positions: int = Field(default=1, ge=1, le=10)
     max_trades_per_day: int = Field(default=20, ge=1, le=200)
     daily_loss_cutoff_pct: float = Field(default=0.01, gt=0.0, le=0.05)
     max_drawdown_cutoff_pct: float = Field(default=0.05, gt=0.0, le=0.20)
@@ -15,6 +15,13 @@ class RiskConfigSchema(BaseModel):
     min_sl_points: float = Field(default=50.0, gt=0.0, le=1000.0)
     max_sl_points: float = Field(default=3000.0, gt=50.0, le=20000.0)
     min_tp_points: float = Field(default=50.0, gt=0.0, le=1000.0)
+    # Entry must not drift more than this fraction of ATR from the signal
+    # reference price (late fills after a fast move are chased risk).
+    max_entry_drift_atr: float = Field(default=0.35, gt=0.0, le=2.0)
+    # Spread cost cap expressed in ATR units (dead-market protection).
+    max_spread_atr_ratio: float = Field(default=0.20, gt=0.0, le=1.0)
+    # Minimum minutes between filled trades on the same symbol.
+    cooldown_minutes: int = Field(default=240, ge=0, le=1440)
     stop_loss_mandatory: Literal[True] = True
     take_profit_mandatory: Literal[True] = True
     martingale_enabled: Literal[False] = False

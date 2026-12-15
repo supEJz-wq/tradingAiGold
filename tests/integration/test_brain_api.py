@@ -32,6 +32,8 @@ def test_second_brain_wins_only_gate_graph_and_harvest_on_goldai_db():
         graph = client.get("/api/v1/brain/graph")
         assert graph.status_code == 200
         assert "nodes" in graph.json() and "stats" in graph.json()
+        assert graph.json()["stats"]["storage_bytes_estimate"] > 0
+        assert graph.json()["stats"]["avg_node_bytes_estimate"] > 0
 
         # Wins-only gate: no evidence -> WIN is rejected.
         rejected = client.post(
@@ -360,6 +362,25 @@ def test_second_brain_wins_only_gate_graph_and_harvest_on_goldai_db():
             notes_data = json.loads(demo_node["notes"])
             assert notes_data["type"] == "news_memory"
             assert notes_data["bias"] == "BUY"
+            # Structured scenario snapshot for future recall matching.
+            assert notes_data["scenario"]["direction"] == "BUY"
+            assert notes_data["scenario"]["timeframe"] == "M15"
+            assert notes_data["scenario"]["session"] is not None
+            assert notes_data["scenario"]["news"]["bias"] == "BUY"
+            assert notes_data["scenario"]["model_version"].startswith("news_mem_model_")
+            # Exact entry details saved with the win.
+            assert notes_data["scenario"]["symbol"] == symbol.SymbolName
+            assert notes_data["scenario"]["realized_r"] == 1.6
+            assert notes_data["scenario"]["realized_pnl"] == 40.0
+            assert notes_data["scenario"]["sl_distance"] == 5.0
+            assert notes_data["scenario"]["tp_distance"] == 10.0
+            assert notes_data["scenario"]["risk_reward_ratio"] == 2.0
+            assert notes_data["scenario"]["lot_size"] == 0.05
+            assert notes_data["scenario"]["hold_minutes"] == 15.0
+            assert notes_data["scenario"]["entry_price"] == 2600.0
+            assert "indicators" in notes_data["scenario"]
+            assert len(notes_data["scenario"]["fingerprint"]) == 16
+            assert "BUY" in notes_data["scenario"]["exact_text"]
             assert "aligned" in demo_node["tags"]
             assert any(
                 link["source_node_id"] == demo_node["brain_node_id"]

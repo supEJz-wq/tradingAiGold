@@ -51,6 +51,9 @@ export default function SettingsPage() {
         min_sl_points: Number(config.min_sl_points),
         max_sl_points: Number(config.max_sl_points),
         min_tp_points: Number(config.min_tp_points),
+        max_entry_drift_atr: Number(config.max_entry_drift_atr),
+        max_spread_atr_ratio: Number(config.max_spread_atr_ratio),
+        cooldown_minutes: Number(config.cooldown_minutes),
       })
       setConfig(updated)
       setSavedMsg('Demo risk configuration saved to GoldAI_DB.')
@@ -156,7 +159,7 @@ export default function SettingsPage() {
               <input
                 type="number"
                 min="1"
-                max="3"
+                max="10"
                 value={config.max_concurrent_positions}
                 onChange={(e) =>
                   setConfig({ ...config, max_concurrent_positions: e.target.value })
@@ -230,6 +233,54 @@ export default function SettingsPage() {
                 value={config.max_quote_age_seconds}
                 onChange={(e) =>
                   setConfig({ ...config, max_quote_age_seconds: e.target.value })
+                }
+                className="w-full rounded border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-neutral-100"
+              />
+            </label>
+
+            <label className="block text-xs">
+              <span className="mb-1 block text-neutral-400">
+                Max Entry Drift (×ATR, e.g. 0.35)
+              </span>
+              <input
+                type="number"
+                step="0.05"
+                min="0.05"
+                max="2"
+                value={config.max_entry_drift_atr}
+                onChange={(e) =>
+                  setConfig({ ...config, max_entry_drift_atr: e.target.value })
+                }
+                className="w-full rounded border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-neutral-100"
+              />
+            </label>
+
+            <label className="block text-xs">
+              <span className="mb-1 block text-neutral-400">
+                Max Spread in ATR (×ATR, e.g. 0.20)
+              </span>
+              <input
+                type="number"
+                step="0.05"
+                min="0.05"
+                max="1"
+                value={config.max_spread_atr_ratio}
+                onChange={(e) =>
+                  setConfig({ ...config, max_spread_atr_ratio: e.target.value })
+                }
+                className="w-full rounded border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-neutral-100"
+              />
+            </label>
+
+            <label className="block text-xs">
+              <span className="mb-1 block text-neutral-400">Trade Cooldown (minutes)</span>
+              <input
+                type="number"
+                min="0"
+                max="1440"
+                value={config.cooldown_minutes}
+                onChange={(e) =>
+                  setConfig({ ...config, cooldown_minutes: e.target.value })
                 }
                 className="w-full rounded border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-neutral-100"
               />

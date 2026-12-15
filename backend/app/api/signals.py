@@ -7,6 +7,7 @@ from app.schemas.signals import (
     ForwardTestingReportResponse,
     MonitorStartRequest,
     MonitorStatusResponse,
+    SignalEngineModeRequest,
     SignalEvaluateRequest,
     SignalEvaluateResponse,
     SignalsSecondBrainStatusResponse,
@@ -103,6 +104,28 @@ def start_monitor(request: MonitorStartRequest) -> MonitorStatusResponse:
 @router.post("/monitor/stop", response_model=MonitorStatusResponse)
 def stop_monitor() -> MonitorStatusResponse:
     return MonitorStatusResponse(**signal_monitor.stop())
+
+
+@router.get("/mode", response_model=SignalsSecondBrainStatusResponse)
+def get_signal_engine_mode(
+    db: Session = Depends(get_db),
+) -> SignalsSecondBrainStatusResponse:
+    """Current decider mode (AI_ONLY / BRAIN_ONLY / BOTH) + brain status."""
+    return SignalsSecondBrainStatusResponse(**SignalEngineService(db=db).get_second_brain_status())
+
+
+@router.post("/mode", response_model=SignalsSecondBrainStatusResponse)
+def set_signal_engine_mode(
+    request: SignalEngineModeRequest,
+    db: Session = Depends(get_db),
+) -> SignalsSecondBrainStatusResponse:
+    """Set the decider mode used by signal generation and execution recheck."""
+    try:
+        return SignalsSecondBrainStatusResponse(
+            **SignalEngineService(db=db).set_engine_mode(request.mode)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.get("/second-brain", response_model=SignalsSecondBrainStatusResponse)

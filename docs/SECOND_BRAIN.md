@@ -25,6 +25,10 @@ Concepts/evidence sources (`CONCEPT`/`SOURCE` kinds) are exempt and carry
   run / manual).
 - Links: typed synapses (`LINKS_TO`, `COMBINES_WITH`, `CONFIRMS`, `USES`,
   `TRADES_IN`, `EVIDENCE_FROM`, …) with weights.
+- Storage: knowledge lives only in `BrainNodes`/`BrainLinks` rows (no files);
+  graph stats expose `storage_bytes_estimate` / `avg_node_bytes_estimate`
+  (UTF-8 text payload + fixed per-row overhead estimate), shown as a
+  "Brain storage (est.)" card on `/second-brain`.
 - Layout is a force relaxation on load; dragging a node saves its position
   (`PUT /brain/nodes/{id}/position`). Pan with background drag, zoom with
   scroll/buttons. WIN nodes render as amber hubs; the highest-degree nodes get
@@ -56,6 +60,90 @@ and backtest trades (`BacktestTrades.NetPnL > 0`, deduplicated across runs by
 entry/exit/direction/price signature). Trade nodes render as tiny orange
 satellites orbiting their hub, so the graph can grow to thousands of winning
 trades without slowing the layout (force relaxation runs only on core nodes).
+
+## Scenario recall (same scenario, past win)
+
+Every harvested winning trade now also stores a structured `scenario`
+inside its node `Notes` JSON (`type: "scenario_memory"`, or the `scenario`
+key alongside `news_memory` for demo wins): direction, model version,
+timeframe, session (derived from entry UTC hour), hour, entry/SL/TP prices,
+spread, BUY/SELL/HOLD probabilities from the originating signal, and the
+point-in-time news snapshot (bias/mode/pillars/reasons). Backtest wins
+store direction, session, entry/exit times and prices.
+
+`BrainService.find_similar_wins(current_scenario)` scores stored WIN
+trade nodes against a new setup (0-100: direction 35, news bias 20, news
+mode 10, pillar proximity 10, session 10, model 10, timeframe 5, plus up
+to 10 indicator agreement; opposite direction is excluded). Matches score
+`>= 50` (`RECALL_MIN_SCORE`) and are returned best-first with their average
+expectancy-R. Legacy trade nodes without a `scenario` block are
+reconstructed from `news_memory`, tags and `RulesText`.
+
+Each scenario also carries an exact-core `fingerprint` (direction,
+timeframe, session, model, news bias/mode/pillars — prices excluded):
+equal fingerprints score 100 immediately as the exact same scenario.
+
+**Exact saved details:** demo-win scenarios additionally store symbol,
+opened/closed times, hold minutes, close price, SL/TP distances, R:R,
+risk amount, lot size, realized PnL/R, the originating signal's candle
+time/probabilities/eligibility note, and a point-in-time M15 indicator
+snapshot (EMA 9/21/50, RSI 14, ATR 14, trend dir, EMA diffs, ADX, Bollinger
+%B) reconstructed from stored candles up to the entry candle only. Backtest
+wins store strategy, costs (spread/slippage/commission), gross/net PnL,
+exit reason and hold time. Every scenario gets a human-readable
+`exact_text` line, also appended to the node's `RulesText` and shown in the
+`/second-brain` inspector.
+
+Wiring: when **Use Second Brain Strategies** is ON, `SignalEngineService`
+builds the current scenario in `evaluate_latest()` (before the signal is
+marked eligible) and appends the recall verdict to the signal note, e.g.
+`SECOND_BRAIN_CONFIRMED (...) · RECALL n=3 best=Win trade · Demo · 12 (85/100, avg +1.40R)`,
+or `RECALL_NONE` when nothing similar has won before. Recall is advisory
+(recorded, never blocks on its own); the pre-existing WIN-strategy
+confirmation remains the hard gate. The `/second-brain` inspector shows
+the saved scenario on each trade node, and the signals status reports
+`recall_trade_count`.
+
+**Execution recheck:** when the signals Second Brain toggle is ON,
+`DemoExecutionService.execute_signal()` re-asks the brain (confirmation +
+recall, scenario rebuilt exactly from the stored signal row) *before*
+building the trade plan (SL/TP/lot). A failed confirmation blocks the
+order with a 409 and sends nothing to MT5, so toggle/memory changes made
+after signal creation are honoured. Toggle OFF = no-op recheck.
+
+## Signal decider modes (`signals.engine_mode`)
+
+One choice drives **both** signal generation and the execution recheck
+(there are no per-path overrides; manual execution honours the same mode):
+
+| Mode | Signal direction | At execution |
+|---|---|---|
+| `AI_ONLY` | AI predictor probabilities vs bundle thresholds | No brain check |
+| `BRAIN_ONLY` | Second Brain memory alone (see below); AI probabilities are recorded on the signal but never vote | Brain must still decide the signal's direction, else blocked (409) |
+| `BOTH` | AI decides; brain WIN-strategy confirmation hard-gates | Confirmation re-asked (hard gate), recall advisory |
+
+Brain-only (`SignalEngineService._brain_only_decision`): (1) context recall
+probes both directions (`find_similar_wins` ≥ 50; higher score, then higher
+avg R, wins); (2) aggregate fallback over all WIN trade nodes — per
+direction, average evidence (stored R, else PnL parsed from the win title;
+backtest wins are stored direction-only, so they cannot reach a context
+score). A direction needs ≥ 10 evidence wins and a ≥ 10% average-evidence
+edge over the opposite direction, otherwise the signal is
+`HOLD` (`BRAIN_ONLY_AMBIGUOUS` / `BRAIN_ONLY_NO_MATCH`). New demo wins are
+harvested with full scenarios, so the context path strengthens over time.
+
+API: `GET/POST /signals/mode` (`{"mode": "AI_ONLY"|"BRAIN_ONLY"|"BOTH"}`);
+response is the brain status incl. `mode`. The legacy
+`POST /signals/second-brain {"enabled": bool}` still works and maps to
+`BOTH`/`AI_ONLY`; the legacy `signals.use_second_brain` setting is mirrored
+(`true` unless `AI_ONLY`). When `signals.engine_mode` is unset it is derived
+from the legacy toggle. *Recording* is separate from deciding and is
+automatic/always-on: whenever a demo trade closes (reconcile-detected or
+manual close), `harvest_wins()` runs and stores profitable trades as WIN
+memory — regardless of mode. There is no Demo Trading recording toggle
+anymore; the legacy `demo.second_brain_learning_enabled` setting and
+`POST /demo-trading/second-brain` are kept for compatibility and ignored
+(status always reports recording on).
 
 > Operational note: the brain API lives in the backend process — after
 > pulling code changes, restart the server on port 8000 or `/brain/*`

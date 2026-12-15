@@ -259,11 +259,33 @@ function fmtNum(v, digits = 2) {
   return Number(v).toFixed(digits)
 }
 
+function fmtBytes(bytes) {
+  if (!bytes || Number.isNaN(Number(bytes))) return '—'
+  const b = Number(bytes)
+  if (b < 1024) return `${b} B`
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`
+  if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`
+  return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`
+}
+
 function parseNewsMemory(notes) {
   if (!notes) return null
   try {
     const parsed = JSON.parse(notes)
     if (parsed && parsed.type === 'news_memory') return parsed
+  } catch {
+    /* plain text notes */
+  }
+  return null
+}
+
+function parseScenarioMemory(notes) {
+  if (!notes) return null
+  try {
+    const parsed = JSON.parse(notes)
+    if (parsed && parsed.scenario && typeof parsed.scenario === 'object') {
+      return parsed.scenario
+    }
   } catch {
     /* plain text notes */
   }
@@ -448,6 +470,7 @@ export default function SecondBrainPage() {
   )
   const selected = selectedId ? nodeById.get(selectedId) : null
   const selectedNewsMemory = selected ? parseNewsMemory(selected.notes) : null
+  const selectedScenario = selected ? parseScenarioMemory(selected.notes) : null
 
   const categoryCounts = useMemo(() => {
     const counts = {}
@@ -766,7 +789,7 @@ export default function SecondBrainPage() {
         </p>
       )}
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
         <MetricCard label="Saved winning techniques" value={String(stats.win_count ?? graph.nodes.filter((n) => n.status === 'WIN' && n.kind !== 'TRADE').length)} />
         <MetricCard label="Winning trades saved" value={String(stats.winning_trade_count ?? graph.nodes.filter((n) => n.kind === 'TRADE').length)} />
         <MetricCard label="Candidates in testing" value={String(stats.candidate_count ?? 0)} />
@@ -775,7 +798,20 @@ export default function SecondBrainPage() {
           label="Best expectancy"
           value={stats.best_expectancy_r === null || stats.best_expectancy_r === undefined ? '—' : `${fmtNum(stats.best_expectancy_r)}R`}
         />
+        <MetricCard
+          label="Brain storage (est.)"
+          value={fmtBytes(stats.storage_bytes_estimate)}
+        />
       </div>
+      {stats.storage_bytes_estimate != null && (
+        <p className="text-[11px] text-neutral-500">
+          Stored in database <span className="text-neutral-300">GoldAI_DB</span> (
+          <span className="text-neutral-300">BrainNodes</span> +{' '}
+          <span className="text-neutral-300">BrainLinks</span>) · ~
+          {fmtBytes(stats.avg_node_bytes_estimate)} per memory · estimate incl.
+          text + row overhead
+        </p>
+      )}
 
       {showForm && (
         <form
@@ -1367,6 +1403,70 @@ export default function SecondBrainPage() {
                         </li>
                       ))}
                     </ul>
+                  )}
+                </div>
+              )}
+              {selectedScenario && (
+                <div className="rounded border border-amber-500/30 bg-amber-950/20 p-2.5 text-[11px]">
+                  <span className="font-semibold uppercase tracking-wider text-amber-300">
+                    Winning Scenario (used for future recall)
+                  </span>
+                  <p className="mt-1 text-neutral-300">
+                    {selectedScenario.direction || '—'} · {selectedScenario.timeframe || '—'} ·{' '}
+                    {selectedScenario.session || '—'}
+                    {selectedScenario.model_version
+                      ? ` · model ${selectedScenario.model_version}`
+                      : ''}
+                    {selectedScenario.spread_points != null
+                      ? ` · spread ${selectedScenario.spread_points}pt`
+                      : ''}
+                    {selectedScenario.entry_price != null
+                      ? ` · entry ${Number(selectedScenario.entry_price).toFixed(2)}`
+                      : ''}
+                  </p>
+                  {selectedScenario.buy_probability != null && (
+                    <p className="mt-0.5 text-neutral-400">
+                      At entry: BUY {Math.round(selectedScenario.buy_probability * 100)}% ·
+                      SELL {Math.round((selectedScenario.sell_probability || 0) * 100)}% ·
+                      HOLD {Math.round((selectedScenario.hold_probability || 0) * 100)}%
+                    </p>
+                  )}
+                  {(selectedScenario.sl_distance != null ||
+                    selectedScenario.risk_reward_ratio != null ||
+                    selectedScenario.hold_minutes != null ||
+                    selectedScenario.realized_r != null) && (
+                    <p className="mt-0.5 text-neutral-400">
+                      {selectedScenario.sl_distance != null &&
+                        `SL dist ${Number(selectedScenario.sl_distance).toFixed(2)}`}
+                      {selectedScenario.risk_reward_ratio != null &&
+                        ` · RR ${Number(selectedScenario.risk_reward_ratio).toFixed(2)}`}
+                      {selectedScenario.hold_minutes != null &&
+                        ` · held ${Number(selectedScenario.hold_minutes).toFixed(0)}m`}
+                      {selectedScenario.realized_r != null &&
+                        ` · result ${Number(selectedScenario.realized_r) > 0 ? '+' : ''}${Number(selectedScenario.realized_r).toFixed(2)}R`}
+                      {selectedScenario.lot_size != null &&
+                        ` · lot ${Number(selectedScenario.lot_size).toFixed(2)}`}
+                    </p>
+                  )}
+                  {selectedScenario.indicators &&
+                    (selectedScenario.indicators.rsi_14 != null ||
+                      selectedScenario.indicators.atr_14 != null) && (
+                      <p className="mt-0.5 text-neutral-400">
+                        Indicators at entry: RSI{' '}
+                        {selectedScenario.indicators.rsi_14 != null
+                          ? Number(selectedScenario.indicators.rsi_14).toFixed(1)
+                          : '—'}{' '}
+                        · ATR{' '}
+                        {selectedScenario.indicators.atr_14 != null
+                          ? Number(selectedScenario.indicators.atr_14).toFixed(2)
+                          : '—'}{' '}
+                        · trend {selectedScenario.indicators.trend_dir ?? '—'}
+                      </p>
+                    )}
+                  {selectedScenario.exact_text && (
+                    <p className="mt-1 break-words text-[10px] leading-relaxed text-neutral-500">
+                      {selectedScenario.exact_text}
+                    </p>
                   )}
                 </div>
               )}

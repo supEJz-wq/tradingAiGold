@@ -33,8 +33,8 @@ class RiskConfig:
     def __post_init__(self) -> None:
         if not (0.0 < self.max_risk_per_trade_pct <= 0.01):
             raise ValueError("max_risk_per_trade_pct must be within (0.0, 0.01].")
-        if not (1 <= self.max_concurrent_positions <= 3):
-            raise ValueError("max_concurrent_positions must be between 1 and 3.")
+        if not (1 <= self.max_concurrent_positions <= 10):
+            raise ValueError("max_concurrent_positions must be between 1 and 10.")
         if not (1 <= self.max_trades_per_day <= 200):
             raise ValueError("max_trades_per_day must be between 1 and 200.")
         if not (0.0 < self.daily_loss_cutoff_pct <= 0.05):
