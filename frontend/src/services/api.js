@@ -55,6 +55,15 @@ export function getCandles({ symbolId, timeframe = 'M15', limit = 300 }) {
   return requestJson(`/market-data/candles?${params.toString()}`)
 }
 
+export function getMarketDataPatterns({ symbolId, timeframe = 'M15', limit = 600 }) {
+  const params = new URLSearchParams({
+    symbol_id: String(symbolId),
+    timeframe,
+    limit: String(limit),
+  })
+  return requestJson(`/market-data/patterns?${params.toString()}`)
+}
+
 export function getImports(limit = 30) {
   return requestJson(`/market-data/imports?limit=${limit}`)
 }
@@ -188,6 +197,12 @@ export function updateRiskConfig(payload) {
   return requestJson('/risk/config', {
     method: 'PUT',
     body: payload,
+  })
+}
+
+export function resetRiskConfig() {
+  return requestJson('/risk/config/reset-defaults', {
+    method: 'POST',
   })
 }
 

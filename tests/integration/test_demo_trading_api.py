@@ -38,11 +38,28 @@ def _reset_runtime_trading_state(db: Session) -> None:
         "demo.peak_equity",
         "demo.daily_starting_equity",
         "signals.use_second_brain",
+        "signals.engine_mode",
         "demo.second_brain_learning_enabled",
     ):
         row = db.scalar(select(AppSetting).where(AppSetting.SettingKey == key))
         if row is not None:
             db.delete(row)
+    # Deterministic decider: no engine_mode/legacy rows -> AI_ONLY fallback.
+    # Confluence gate off: these tests cover execution mechanics, not entry
+    # confluence (see tests/unit/test_confluence.py).
+    gate = db.scalar(
+        select(AppSetting).where(AppSetting.SettingKey == "signals.confluence_gate")
+    )
+    if gate is None:
+        db.add(
+            AppSetting(
+                SettingKey="signals.confluence_gate",
+                SettingValue="false",
+                Description="test: bypass confluence gate",
+            )
+        )
+    else:
+        gate.SettingValue = "false"
     db.flush()
 
 
@@ -452,17 +469,7 @@ def test_p9_tc09_and_tc10_monitor_auto_execution_and_live_account_auto_halt(tmp_
         )
         assert client.post(f"/api/v1/models/{model1.ModelID}/approve").status_code == 200
 
-        # This test covers the execution mechanism, not entry confluence
-        # (covered by tests/unit/test_confluence.py): disable the gate.
-        db.add(
-            AppSetting(
-                SettingKey="signals.confluence_gate",
-                SettingValue="false",
-                Description="test: bypass confluence gate",
-            )
-        )
-        db.commit()
-
+        # Confluence gate disabled by _reset_runtime_trading_state above.
         monitor = SignalMonitor()
         monitor._symbol_id = symbol.SymbolID
         monitor._buy_threshold = 0.01

@@ -105,6 +105,20 @@ def test_flat_market_is_weak_not_forced():
     assert result.aligned < 4
 
 
+def test_htf_majority_across_h1_h4_d1():
+    candles, mtf = _aligned_buy_market()
+    # H1 up but H4 and D1 down: majority (2 of 3) fights the BUY.
+    candles["H4"] = _candles(np.linspace(240, 200, 200), DECISION - timedelta(hours=800))
+    candles["D1"] = _candles(np.linspace(300, 250, 200), DECISION - timedelta(days=200))
+    result = evaluate_confluence("BUY", candles, mtf, "BUY", DECISION)
+    assert result.checks["HTF_TREND"] == -1
+    assert result.verdict == "FIGHT"
+    # Flip H4 up: majority becomes 2 up vs 1 down -> aligns again.
+    candles["H4"] = _candles(np.linspace(200, 240, 200), DECISION - timedelta(hours=800))
+    result_up = evaluate_confluence("BUY", candles, mtf, "BUY", DECISION)
+    assert result_up.checks["HTF_TREND"] == 1
+
+
 def test_sell_mirror_of_aligned_buy():
     candles, mtf = _aligned_buy_market()
     # Mirror image: downtrend everywhere, price in premium -> SELL fits.

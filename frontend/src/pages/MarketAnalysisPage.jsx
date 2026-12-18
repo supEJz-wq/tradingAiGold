@@ -6,6 +6,7 @@ import StatusBadge from '../components/StatusBadge'
 import {
   getAnalysisSummary,
   getCandles,
+  getMarketDataPatterns,
   getImports,
   getQualityIssues,
   getSymbols,
@@ -29,6 +30,7 @@ export default function MarketAnalysisPage() {
   const [syncMessage, setSyncMessage] = useState(null)
   const [liveCandle, setLiveCandle] = useState(null)
   const [streamState, setStreamState] = useState('connecting')
+  const [patterns, setPatterns] = useState(null)
 
   const loadData = useCallback(async (symId, tf) => {
     setLoading(true)
@@ -47,15 +49,18 @@ export default function MarketAnalysisPage() {
       setSelectedSymbolId(activeId)
 
       if (activeId) {
-        const [candleList, mtfSummary] = await Promise.all([
+        const [candleList, mtfSummary, patternData] = await Promise.all([
           getCandles({ symbolId: activeId, timeframe: tf, limit: 300 }),
           getAnalysisSummary(activeId),
+          getMarketDataPatterns({ symbolId: activeId, timeframe: tf }).catch(() => null),
         ])
         setCandles(candleList)
         setSummary(mtfSummary)
+        setPatterns(patternData)
       } else {
         setCandles([])
         setSummary(null)
+        setPatterns(null)
       }
     } catch (err) {
       setError(err.message)
@@ -67,6 +72,23 @@ export default function MarketAnalysisPage() {
   useEffect(() => {
     loadData(selectedSymbolId, timeframe)
   }, [loadData, selectedSymbolId, timeframe])
+
+  // Refresh detected chart patterns (order blocks, FVGs, sweeps…) quietly.
+  useEffect(() => {
+    if (!selectedSymbolId) return undefined
+    const id = setInterval(async () => {
+      try {
+        const patternData = await getMarketDataPatterns({
+          symbolId: selectedSymbolId,
+          timeframe,
+        })
+        setPatterns(patternData)
+      } catch {
+        // Keep last known patterns; overlay ages are visible on the chart.
+      }
+    }, 30000)
+    return () => clearInterval(id)
+  }, [selectedSymbolId, timeframe])
 
   // Live MT5 candle stream for the selected timeframe.
   useEffect(() => {
@@ -203,6 +225,7 @@ export default function MarketAnalysisPage() {
           <CandlestickChart
             candles={candles}
             liveCandle={liveCandle}
+            patterns={patterns}
             height={380}
             title={`XAU/USD · ${timeframe}`}
           />

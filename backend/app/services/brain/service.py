@@ -32,6 +32,55 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+def htf_trend_summary(candles_by_tf: dict[str, Any] | None) -> dict[str, int] | None:
+    """Higher-timeframe trend signs {H1/H4/D1: +1/-1} from EMA21-vs-EMA50.
+
+    Used identically by AI-mode scenario building, BRAIN_ONLY probing,
+    recall scoring and demo-win harvesting, so every decider checks the
+    same M15 (base) + H1/H4/D1 context. Missing/short series are omitted
+    (neutral), never fabricated.
+    """
+    if not candles_by_tf:
+        return None
+    out: dict[str, int] = {}
+    for tf in ("H1", "H4", "D1"):
+        df = candles_by_tf.get(tf)
+        if df is None or len(df) < 55 or "close" not in getattr(df, "columns", []):
+            continue
+        try:
+            import pandas as pd
+
+            closes = df["close"].to_numpy(dtype=float)
+            ema21 = float(pd.Series(closes).ewm(span=21, adjust=False).mean().iloc[-1])
+            ema50 = float(pd.Series(closes).ewm(span=50, adjust=False).mean().iloc[-1])
+        except Exception:
+            continue
+        if ema21 != ema50:
+            out[tf] = 1 if ema21 > ema50 else -1
+    return out or None
+
+
+def htf_trend_summary_db(
+    db: Session, symbol_id: int, cutoff: datetime | None
+) -> dict[str, int] | None:
+    """HTF trend summary from stored candles as of ``cutoff`` (or None)."""
+    if cutoff is None:
+        return None
+    try:
+        from app.services.analysis.service import AnalysisService
+
+        analysis = AnalysisService(db=db)
+        candles = {
+            tf: analysis.load_candles_df(
+                symbol_id=symbol_id, timeframe=tf, end_utc=cutoff, limit=80
+            )
+            for tf in ("H1", "H4", "D1")
+        }
+        return htf_trend_summary(candles)
+    except Exception:
+        return None
+
+
 def _dec_or_none(value: Any) -> float | None:
     if value is None:
         return None
@@ -189,6 +238,14 @@ def _scenario_of_node(node: BrainNode) -> dict[str, Any]:
             scenario["model_version"] = match.group(1)
     if not scenario.get("timeframe") and node.Timeframe:
         scenario["timeframe"] = node.Timeframe
+    if not scenario.get("timeframe") and node.SourceType == "BACKTEST":
+        # All GoldAI backtests decide on M15 bars (build_multi_timeframe_
+        # features is M15-indexed); run configs carry no timeframe key, so
+        # older harvested nodes have none stored. Without this fallback
+        # backtest wins can never reach the context-recall score bar
+        # (direction 35 + session 10 + timeframe 5 = 50) in EITHER
+        # direction — symmetric for BUY and SELL.
+        scenario["timeframe"] = "M15"
     if not scenario.get("session") and node.Session:
         scenario["session"] = node.Session
     if not scenario.get("session"):
@@ -234,8 +291,8 @@ def score_scenario_match(current: dict[str, Any], stored: dict[str, Any]) -> int
     match), and 100 immediately when both fingerprints are present and
     equal (exact same core scenario). Weights: direction 35, news bias 20,
     news mode 10, pillars proximity 10, session 10, model 10, timeframe 5,
-    plus up to 10 indicator agreement (trend direction / RSI proximity),
-    capped at 100.
+    plus up to 10 indicator agreement (trend direction / RSI proximity)
+    and up to 9 higher-timeframe (H1/H4/D1) trend agreement, capped at 100.
     """
     cur_dir = normalize_direction(current.get("direction"))
     sto_dir = normalize_direction(stored.get("direction"))
@@ -296,6 +353,15 @@ def score_scenario_match(current: dict[str, Any], stored: dict[str, Any]) -> int
                     score += 2
             except (TypeError, ValueError):
                 pass
+    # Higher-timeframe trend agreement (H1/H4/D1 EMA21-vs-EMA50 signs):
+    # +3 per timeframe both scenarios share, capped by the 100 ceiling.
+    # Stored scenarios without HTF data (older harvests) stay neutral.
+    cur_htf = current.get("htf") or {}
+    sto_htf = stored.get("htf") or {}
+    for tf in ("H1", "H4", "D1"):
+        cur_sign, sto_sign = cur_htf.get(tf), sto_htf.get(tf)
+        if cur_sign and sto_sign and int(cur_sign) == int(sto_sign):
+            score += 3
     return min(score, 100)
 
 
@@ -1236,6 +1302,7 @@ class BrainService:
                         scenario_tf,
                         entry_signal.CandleOpenTimeUTC if entry_signal else entry_time,
                     ),
+                    "htf": htf_trend_summary_db(self.db, trade.SymbolID, entry_time),
                     "signal_id": trade.SignalID,
                     "demo_trade_id": trade.DemoTradeID,
                     "tags": sorted(set(trade_tags)),
@@ -1391,12 +1458,12 @@ class BrainService:
             bt_symbol = (
                 self.db.get(TradingSymbol, bt_run.SymbolID) if bt_run else None
             )
-            bt_timeframe: Any = None
+            bt_timeframe: Any = "M15"  # GoldAI backtests decide on M15 bars
             if bt_run is not None:
                 try:
-                    bt_timeframe = json.loads(bt_run.ConfigJSON or "{}").get("timeframe")
+                    bt_timeframe = json.loads(bt_run.ConfigJSON or "{}").get("timeframe") or "M15"
                 except (TypeError, ValueError):
-                    bt_timeframe = None
+                    bt_timeframe = "M15"
             bt_entry = _dec_or_none(bt.EntryPrice)
             bt_sl = _dec_or_none(bt.StopLossPrice)
             bt_tp = _dec_or_none(bt.TakeProfitPrice)

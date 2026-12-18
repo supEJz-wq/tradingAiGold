@@ -80,6 +80,18 @@ def test_p6_tc10_risk_api_config_validation_emergency_stop_and_audit_on_goldai_d
         bad_pos = {**cfg, "max_concurrent_positions": 11}
         assert client.put("/api/v1/risk/config", json=bad_pos).status_code == 422
 
+        # Reset-to-defaults restores the normal coded defaults.
+        reset_res = client.post("/api/v1/risk/config/reset-defaults")
+        assert reset_res.status_code == 200
+        defaults = reset_res.json()
+        assert defaults["max_entry_drift_atr"] == 0.35
+        assert defaults["max_concurrent_positions"] == 1
+        assert defaults["daily_loss_cutoff_pct"] == 0.01
+        assert defaults["max_trades_per_day"] == 20
+        assert defaults["cooldown_minutes"] == 240
+        assert defaults["max_risk_per_trade_pct"] == 0.0025
+        assert client.get("/api/v1/risk/config").json()["max_entry_drift_atr"] == 0.35
+
         bad_cfg = {**cfg, "live_trading_enabled": True}
         assert client.put("/api/v1/risk/config", json=bad_cfg).status_code == 422
 

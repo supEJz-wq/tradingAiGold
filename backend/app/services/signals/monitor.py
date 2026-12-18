@@ -156,6 +156,23 @@ class SignalMonitor:
             except MT5DisconnectedError as exc:
                 logger.warning("Skipping demo reconciliation while MT5 disconnected: %s", exc)
 
+            # Breakeven management: lock +1R profits at entry+buffer.
+            try:
+                exec_service.manage_open_positions()
+            except DemoAccountRequiredError as exc:
+                risk_service.trigger_emergency_stop(
+                    "Auto-halted: non-demo MT5 account detected during position management."
+                )
+                self._last_error = str(exc)
+                logger.critical("Auto-halted monitor due to non-demo account: %s", exc)
+                return {
+                    "signal_created": created,
+                    "signal_id": signal_row.SignalID,
+                    "auto_trade_id": None,
+                }
+            except Exception as exc:
+                logger.warning("Skipping breakeven management this cycle: %s", exc)
+
             # Fresh signals execute immediately; pre-existing eligible
             # signals (manual Evaluate, or created before this monitor
             # session started) get one catch-up attempt while still fresh.

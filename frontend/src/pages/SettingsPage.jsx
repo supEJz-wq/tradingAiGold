@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useOutletContext } from 'react-router-dom'
-import { Lock, Save } from 'lucide-react'
+import { Lock, RotateCcw, Save } from 'lucide-react'
 import { ErrorBanner, LoadingState } from '../components/StatePanels'
 import StatusBadge from '../components/StatusBadge'
-import { getModels, getRiskConfig, updateRiskConfig } from '../services/api'
+import { getModels, getRiskConfig, resetRiskConfig, updateRiskConfig } from '../services/api'
 
 export default function SettingsPage() {
   const { telemetry } = useOutletContext()
@@ -57,6 +57,26 @@ export default function SettingsPage() {
       })
       setConfig(updated)
       setSavedMsg('Demo risk configuration saved to GoldAI_DB.')
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleResetDefaults = async () => {
+    const confirmed = window.confirm(
+      'Reset all risk limits to the normal defaults? Your current values ' +
+        '(entry drift, daily loss cutoff, concurrent positions, cooldown…) will be replaced.',
+    )
+    if (!confirmed) return
+    setSaving(true)
+    setError(null)
+    setSavedMsg(null)
+    try {
+      const updated = await resetRiskConfig()
+      setConfig(updated)
+      setSavedMsg('Risk limits reset to normal defaults.')
     } catch (err) {
       setError(err.message)
     } finally {
@@ -128,14 +148,25 @@ export default function SettingsPage() {
             <h2 className="text-xs font-semibold uppercase tracking-wider text-neutral-300">
               Demo Risk Management Parameters
             </h2>
-            <button
-              type="submit"
-              disabled={saving}
-              className="inline-flex items-center gap-1.5 rounded border border-amber-500/40 bg-amber-500/15 px-3.5 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/25 disabled:opacity-50"
-            >
-              <Save className="h-3.5 w-3.5" />
-              {saving ? 'Saving...' : 'Save Risk Limits'}
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleResetDefaults}
+                disabled={saving}
+                className="inline-flex items-center gap-1.5 rounded border border-neutral-700 bg-neutral-900 px-3.5 py-1.5 text-xs font-medium text-neutral-300 hover:border-neutral-500 disabled:opacity-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset to Defaults
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="inline-flex items-center gap-1.5 rounded border border-amber-500/40 bg-amber-500/15 px-3.5 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/25 disabled:opacity-50"
+              >
+                <Save className="h-3.5 w-3.5" />
+                {saving ? 'Saving...' : 'Save Risk Limits'}
+              </button>
+            </div>
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">

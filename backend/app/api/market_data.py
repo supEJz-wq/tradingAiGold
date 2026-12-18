@@ -100,14 +100,46 @@ async def stream_live_candles(
                 "timeframe": timeframe,
             }
         )
+        failures = 0
         while True:
-            bars = await asyncio.to_thread(
-                client.fetch_live_bars, spec.symbol_name, timeframe, 2
-            )
+            try:
+                bars = await asyncio.to_thread(
+                    client.fetch_live_bars, spec.symbol_name, timeframe, 2
+                )
+            except Exception:
+                bars = []
             if bars:
+                failures = 0
                 latest = dict(bars[-1])
                 latest["open_time_utc"] = latest["open_time_utc"].isoformat()
                 await websocket.send_json({"type": "candle", "candle": latest})
+            else:
+                # The MT5 python API is process-global: any other caller's
+                # shutdown() (execution adapter / ingestion sync) kills this
+                # stream's IPC session while _connected stays True, making
+                # copy_rates_from_pos return None (-10004) every poll.
+                # Detect the dead session and reconnect instead of warning
+                # forever; reconnect attempts are throttled by the failure
+                # counter (one attempt per 2 empty polls).
+                failures += 1
+                if failures >= 2:
+                    failures = 0
+                    try:
+                        client.shutdown()
+                        await asyncio.to_thread(client.connect)
+                        spec = await asyncio.to_thread(
+                            client.resolve_symbol, settings.mt5_symbol_hint
+                        )
+                        logger.info(
+                            "Live candle stream reconnected to MT5 (symbol=%s)",
+                            spec.symbol_name,
+                        )
+                    except (
+                        MT5ConnectionError,
+                        DemoAccountRequiredError,
+                        SymbolResolutionError,
+                    ) as exc:
+                        logger.info("Live candle stream reconnect failed: %s", exc)
             await asyncio.sleep(interval_seconds)
     except (MT5ConnectionError, DemoAccountRequiredError, SymbolResolutionError) as exc:
         logger.info("Live candle stream unavailable: %s", exc)
@@ -177,6 +209,25 @@ def list_candles(
         )
         for row in rows
     ]
+
+
+@router.get("/patterns")
+def get_patterns(
+    symbol_id: int = Query(..., ge=1),
+    timeframe: TimeframeLiteral = Query("M15"),
+    limit: int = Query(600, ge=60, le=1500),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Detected chart patterns (order blocks, breakers, FVGs, sweeps,
+    structure events, OTE zone) on stored candles, for chart overlays."""
+    from app.services.analysis.service import AnalysisService
+    from app.services.signals.patterns import detect_patterns
+
+    df = AnalysisService(db=db).load_candles_df(
+        symbol_id=symbol_id, timeframe=timeframe, limit=limit
+    )
+    detected = detect_patterns(df, max_bars=limit)
+    return {"symbol_id": symbol_id, "timeframe": timeframe, **detected}
 
 
 @router.get("/imports", response_model=list[DataImportResponse])

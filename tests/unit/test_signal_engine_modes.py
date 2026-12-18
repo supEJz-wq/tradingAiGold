@@ -46,7 +46,9 @@ def _set_legacy(db: Session, value: str) -> None:
     db.commit()
 
 
-def _win_trade(db: Session, idx: int, direction: str, pnl: float) -> None:
+def _win_trade(
+    db: Session, idx: int, direction: str, pnl: float, stamp: str = "2026-01-10T09:30:00"
+) -> None:
     # Explicit IDs: BigInteger PKs are SQL Server identities and do not
     # autoincrement under SQLite.
     db.add(
@@ -60,7 +62,7 @@ def _win_trade(db: Session, idx: int, direction: str, pnl: float) -> None:
             SourceRef=f"backtest-win-{direction}-{idx}",
             RulesText=(
                 f"Winning backtest trade: direction {direction} 2600.00 -> 2610.00, "
-                f"net PnL ${pnl:.2f} (2026-01-10T09:30:00 to 2026-01-10T09:45:00)."
+                f"net PnL ${pnl:.2f} ({stamp} to 2026-01-10T09:45:00)."
             ),
             TradeCount=1,
             WinRate=1.0,
@@ -151,7 +153,11 @@ def test_brain_only_aggregate_edge_decides_direction():
         _win_trade(db, 100 + idx, "SELL", 50.0)
     db.commit()
 
-    direction, note, details = SignalEngineService(db=db)._brain_only_decision(_base_scenario())
+    # Sydney base: seeded London wins score only 40 (direction+timeframe),
+    # below both probe tiers, so the aggregate path is what decides.
+    base = _base_scenario()
+    base["session"] = "Sydney"
+    direction, note, details = SignalEngineService(db=db)._brain_only_decision(base)
     assert direction == "BUY"
     assert "BRAIN_ONLY_AGG BUY" in note
     assert details["aggregate"]["BUY"] == {"n": 10, "avg": 100.0}
@@ -166,7 +172,9 @@ def test_brain_only_ambiguous_below_min_edge_holds():
         _win_trade(db, 100 + idx, "SELL", 50.0)
     db.commit()
 
-    direction, note, _ = SignalEngineService(db=db)._brain_only_decision(_base_scenario())
+    base = _base_scenario()
+    base["session"] = "Sydney"  # below both probe tiers -> aggregate path
+    direction, note, _ = SignalEngineService(db=db)._brain_only_decision(base)
     assert direction is None
     assert "BRAIN_ONLY_AMBIGUOUS" in note
     db.close()
@@ -223,8 +231,10 @@ def test_execution_recheck_follows_brain_only_mode():
     svc._log_system_event = lambda *a, **k: None  # SystemLog PK is a SQL Server identity
     svc.set_engine_mode("BRAIN_ONLY")
     for idx in range(10):
-        _win_trade(db, idx, "BUY", 100.0)
-        _win_trade(db, 100 + idx, "SELL", 50.0)
+        _win_trade(db, idx, "BUY", 100.0)  # London, matches BUY signal session
+        # SELL wins are Tokyo-session: they cannot context-match the London
+        # SELL signal, so its decision falls through to the BUY aggregate.
+        _win_trade(db, 100 + idx, "SELL", 50.0, stamp="2026-01-10T03:30:00")
     db.commit()
 
     exec_svc = DemoExecutionService(db=db, adapter=object())  # type: ignore[arg-type]
@@ -240,4 +250,94 @@ def test_execution_recheck_follows_brain_only_mode():
     ok_off, msg_off, _ = exec_svc._recheck_second_brain(_signal("SELL"))
     assert ok_off is True
     assert "AI_ONLY" in msg_off
+    db.close()
+
+
+def _strong_demo_sell_win(db: Session) -> None:
+    """SELL demo win with full scenario (strong-tier context in London)."""
+    stored = {
+        "direction": "SELL",
+        "model_version": "model-v1",
+        "timeframe": "M15",
+        "session": "London",
+        "news": {
+            "bias": "SELL",
+            "mode": "HEADLINE_DRIVEN",
+            "aligned_pillars": 3,
+            "total_active_pillars": 4,
+        },
+        "indicators": {"trend_dir": -1, "rsi_14": 30.0, "ema_21_50_diff_atr": -0.5},
+        "htf": {"H1": -1, "H4": -1, "D1": -1},
+    }
+    stored["fingerprint"] = scenario_fingerprint(stored)
+    db.add(
+        BrainNode(
+            BrainNodeID=9101,
+            Title="Win trade · Demo · 777 · +$300.00",
+            Kind="TRADE",
+            Status="WIN",
+            Direction="BOTH",
+            SourceType="FORWARD",
+            SourceRef="demo-trade-777",
+            RulesText="Winning demo trade: direction SELL.",
+            Notes=json.dumps({"type": "scenario_memory", "scenario": stored}),
+            TradeCount=1,
+            WinRate=1.0,
+            ExpectancyR=1.5,
+            NetReturnR=1.5,
+        )
+    )
+
+
+def _plan_scenario(direction_bias: int) -> dict:
+    base = _base_scenario()
+    sign = 1 if direction_bias > 0 else -1
+    base["news"] = {
+        "bias": "BUY" if sign > 0 else "SELL",
+        "mode": "HEADLINE_DRIVEN",
+        "aligned_pillars": 3,
+        "total_active_pillars": 4,
+    }
+    base["indicators"] = {
+        "trend_dir": sign,
+        "rsi_14": 65.0 if sign > 0 else 30.0,
+        "ema_21_50_diff_atr": 0.5 * sign,
+    }
+    base["htf"] = {"H1": sign, "H4": sign, "D1": sign}
+    return base
+
+
+def test_brain_plan_picks_strong_sell_in_downtrend_rejects_buy_htf():
+    db = _db()
+    _strong_demo_sell_win(db)
+    for idx in range(10):
+        _win_trade(db, idx, "BUY", 100.0)  # weak-tier BUY context (London)
+    db.commit()
+
+    direction, note, details = SignalEngineService(db=db)._brain_only_decision(
+        _plan_scenario(-1)
+    )
+    assert direction == "SELL"
+    assert "BRAIN_PLAN SELL" in note
+    assert "BUY rejected:htf_fight" in note
+    assert details["plan"]["winner"] == "SELL"
+    db.close()
+
+
+def test_brain_plan_flips_to_buy_in_uptrend_despite_strong_sell_context():
+    db = _db()
+    _strong_demo_sell_win(db)
+    for idx in range(10):
+        _win_trade(db, idx, "BUY", 100.0)
+    db.commit()
+
+    # Same memory, uptrend present: the strong SELL context fights the HTF
+    # majority and is eliminated; the weaker BUY context becomes the plan.
+    direction, note, details = SignalEngineService(db=db)._brain_only_decision(
+        _plan_scenario(1)
+    )
+    assert direction == "BUY"
+    assert "BRAIN_PLAN BUY" in note
+    assert "SELL rejected:htf_fight" in note
+    assert details["plan"]["winner"] == "BUY"
     db.close()

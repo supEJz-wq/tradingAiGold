@@ -21,13 +21,15 @@ from app.services.brain.service import (
     BrainService,
     _dec_or_none,
     _scenario_of_node,
+    htf_trend_summary,
+    htf_trend_summary_db,
     normalize_direction,
     scenario_fingerprint,
     session_of_utc,
 )
 from app.services.market_data.ingestion import MarketDataIngestionService
 from app.services.risk.service import RiskService
-from app.services.signals.confluence import evaluate_confluence
+from app.services.signals.confluence import evaluate_confluence, evaluate_knowledge_checks
 from trading.risk.engine import is_market_open_utc
 
 logger = logging.getLogger(__name__)
@@ -184,8 +186,8 @@ class SignalEngineService:
         """Legacy toggle kept for compatibility: on -> BOTH, off -> AI_ONLY."""
         return self.set_engine_mode("BOTH" if enabled else "AI_ONLY")
 
-    def _check_second_brain_confirmation(self, direction: str) -> tuple[bool, str]:
-        """Check if at least one proven WIN strategy in Second Brain supports direction."""
+    def _best_win_strategy(self, direction: str) -> BrainNode | None:
+        """Highest-expectancy proven WIN strategy supporting ``direction``."""
         sig_dir = direction.strip().upper()
         brain_dir = "LONG" if sig_dir == "BUY" else "SHORT"
         wins = list(
@@ -195,7 +197,6 @@ class SignalEngineService:
                 .order_by(BrainNode.ExpectancyR.desc())
             ).all()
         )
-        matched: list[BrainNode] = []
         for w in wins:
             node_dir = (w.Direction or "BOTH").upper()
             title_upper = w.Title.upper()
@@ -204,11 +205,14 @@ class SignalEngineService:
             if "(SELL)" in title_upper and sig_dir != "SELL":
                 continue
             if node_dir in ("BOTH", brain_dir, sig_dir):
-                matched.append(w)
+                return w
+        return None
 
-        if not matched:
+    def _check_second_brain_confirmation(self, direction: str) -> tuple[bool, str]:
+        """Check if at least one proven WIN strategy in Second Brain supports direction."""
+        top = self._best_win_strategy(direction)
+        if top is None:
             return False, "SECOND_BRAIN_NO_WIN_MATCH"
-        top = matched[0]
         exp_txt = f"{float(top.ExpectancyR):.2f}R" if top.ExpectancyR is not None else "WIN"
         return True, f"SECOND_BRAIN_CONFIRMED ({top.Title[:45]} · {exp_txt})"
 
@@ -252,7 +256,11 @@ class SignalEngineService:
         return snapshot if any(v is not None for v in snapshot.values()) else None
 
     def _build_current_scenario(
-        self, pred: Any, model_version: str, indicators: dict[str, Any] | None = None
+        self,
+        pred: Any,
+        model_version: str,
+        indicators: dict[str, Any] | None = None,
+        htf: dict[str, int] | None = None,
     ) -> dict[str, Any]:
         """Structured scenario of the setup being evaluated, for brain recall.
 
@@ -272,6 +280,7 @@ class SignalEngineService:
             "reference_price": float(pred.reference_price),
             "candle_open_time_utc": str(pred.candle_open_time_utc),
             "indicators": indicators,
+            "htf": htf,
         }
         try:
             from app.services.news.bias import NewsBiasService
@@ -344,13 +353,18 @@ class SignalEngineService:
             }
         except Exception:
             scenario["news"] = None
+        # HTF trend context as of decision time (same summary the brain
+        # probe uses at signal time), so execution recheck sees H1/H4/D1.
+        scenario["htf"] = htf_trend_summary_db(self.db, signal.SymbolID, decision_time)
         scenario["fingerprint"] = scenario_fingerprint(scenario)
         return scenario
 
-    def _recall_similar_wins(self, scenario: dict[str, Any]) -> dict[str, Any]:
+    def _recall_similar_wins(
+        self, scenario: dict[str, Any], min_score: int = 50
+    ) -> dict[str, Any]:
         """Recall past winning trades with a similar scenario (advisory)."""
         try:
-            return BrainService(db=self.db).find_similar_wins(scenario)
+            return BrainService(db=self.db).find_similar_wins(scenario, min_score=min_score)
         except Exception as exc:
             logger.warning("Second Brain scenario recall failed: %s", exc)
             return {
@@ -363,13 +377,27 @@ class SignalEngineService:
             }
 
     def _brain_only_decision(
-        self, base_scenario: dict[str, Any]
+        self,
+        base_scenario: dict[str, Any],
+        candles_by_tf: dict[str, Any] | None = None,
+        mtf_df: Any | None = None,
+        decision_time: datetime | None = None,
     ) -> tuple[str | None, str, dict[str, Any]]:
         """Decide BUY/SELL/HOLD from Second Brain memory alone (no AI vote).
 
-        1. Context recall: probe both directions with the current scenario
-           (``find_similar_wins``, score >= 50). A single found direction
-           wins; if both found, higher best score, then higher avg R.
+        1. Context recall + execution plan: probe both directions with the
+           current scenario in two tiers — strong matches (score >= 60,
+           e.g. demo wins with full scenarios) and weak matches (score
+           >= 50: direction + session + timeframe, the ceiling for older
+           backtest wins), symmetrically for BUY and SELL; each side's
+           effective recall is its strong match if any, else its weak one.
+           Both directions are then scored as a plan (tier, best score,
+           avg R, best WIN-strategy expectancy); directions fighting the
+           HTF trend majority are eliminated first (no fighting —
+           confluence would block them anyway), and the highest-scoring
+           survivor is the plan. If every candidate fights the HTF trend,
+           the plan is HOLD (no fit). The loser and its rejection reason
+           are recorded in the note.
         2. Aggregate fallback (older stored wins carry direction only, so
            they can never reach a context score): per direction, average
            the evidence of past winning trades (R when stored, else the
@@ -378,12 +406,33 @@ class SignalEngineService:
            must beat the opposite average by >= ``BRAIN_ONLY_MIN_EDGE``
            relative, otherwise HOLD (no trustworthy brain edge).
         """
+        def _probe_at(min_score: int) -> dict[str, dict[str, Any]]:
+            tier: dict[str, dict[str, Any]] = {}
+            for direction in ("BUY", "SELL"):
+                scenario = dict(base_scenario)
+                scenario["direction"] = direction
+                scenario["fingerprint"] = scenario_fingerprint(scenario)
+                tier[direction] = self._recall_similar_wins(scenario, min_score=min_score)
+            return tier
+
+        # Probe both tiers per direction: the effective recall for a side is
+        # its strong (>=60) match if any, else its weak (>=50) match. This
+        # lets the plan compare a strong-but-HTF-fighting context on one
+        # side against a weak-but-aligned context on the other.
+        probes_60 = _probe_at(60)
+        probes_50 = _probe_at(50)
         probes: dict[str, dict[str, Any]] = {}
+        tier_rank: dict[str, int] = {}
         for direction in ("BUY", "SELL"):
-            scenario = dict(base_scenario)
-            scenario["direction"] = direction
-            scenario["fingerprint"] = scenario_fingerprint(scenario)
-            probes[direction] = self._recall_similar_wins(scenario)
+            if probes_60[direction].get("found"):
+                probes[direction] = probes_60[direction]
+                tier_rank[direction] = 2
+            elif probes_50[direction].get("found"):
+                probes[direction] = probes_50[direction]
+                tier_rank[direction] = 1
+            else:
+                probes[direction] = probes_50[direction]
+                tier_rank[direction] = 0
 
         def _probe_key(direction: str) -> tuple[int, float]:
             recall = probes[direction]
@@ -398,10 +447,86 @@ class SignalEngineService:
         ]
         details: dict[str, Any] = {"context": probes}
         if found:
-            ranked = sorted(found, key=_probe_key, reverse=True)
-            if len(ranked) == 2 and _probe_key(ranked[0]) == _probe_key(ranked[1]):
+            # --- Execution plan: no fighting, best fit in this situation wins.
+            htf_values = [
+                int(v) for v in ((base_scenario.get("htf") or {}).values()) if v
+            ]
+            htf_majority = (
+                1 if sum(htf_values) > 0 else (-1 if sum(htf_values) < 0 else 0)
+            )
+
+            def _htf_fights(side: str) -> bool:
+                if htf_majority == 0:
+                    return False
+                want = 1 if side == "BUY" else -1
+                return htf_majority == -want
+
+            def _strat_exp(side: str) -> float | None:
+                top = self._best_win_strategy(side)
+                if top is None or top.ExpectancyR is None:
+                    return None
+                return float(top.ExpectancyR)
+
+            # Extended knowledge checks (OTE, RSI divergence, ADX strength,
+            # IPDA range, PO3 phase) — applied only when candles are
+            # available; otherwise neutral (execution recheck path).
+            ext_checks: dict[str, dict[str, int]] = {}
+            if candles_by_tf is not None:
+                if decision_time is None:
+                    try:
+                        decision_time = datetime.fromisoformat(
+                            str(base_scenario.get("candle_open_time_utc")).replace(
+                                "Z", "+00:00"
+                            )
+                        ).replace(tzinfo=None) + timedelta(minutes=15)
+                    except (TypeError, ValueError):
+                        decision_time = _utc_now()
+                for side in ("BUY", "SELL"):
+                    ext_checks[side] = evaluate_knowledge_checks(
+                        side, candles_by_tf, mtf_df, htf_majority, decision_time
+                    )
+            ext_net = {
+                side: sum(ext_checks.get(side, {}).values()) for side in ("BUY", "SELL")
+            }
+
+            def _plan_key(side: str) -> tuple[int, int, float, float, int]:
+                score, avg = _probe_key(side)
+                strat = _strat_exp(side)
+                return (
+                    tier_rank.get(side, 0),
+                    score,
+                    avg,
+                    strat if strat is not None else float("-inf"),
+                    ext_net.get(side, 0),
+                )
+
+            candidates = [d for d in found if not _htf_fights(d)]
+            if not candidates:
+                details["plan"] = {
+                    "winner": None,
+                    "reason": "all_context_matches_fight_htf",
+                    "htf_majority": htf_majority,
+                }
+                return (
+                    None,
+                    f"BRAIN_ONLY_NO_FIT (all context matches fight HTF trend: {found})",
+                    details,
+                )
+            ranked = sorted(candidates, key=_plan_key, reverse=True)
+            if len(ranked) == 2 and _plan_key(ranked[0]) == _plan_key(ranked[1]):
                 return None, "BRAIN_ONLY_AMBIGUOUS (context recall tied both directions)", details
             winner = ranked[0]
+            loser = "SELL" if winner == "BUY" else "BUY"
+            if loser not in found:
+                loser_reason = "no_ctx"
+            elif _htf_fights(loser):
+                loser_reason = "htf_fight"
+            elif _plan_key(loser)[:2] < _plan_key(winner)[:2]:
+                loser_reason = "lower_score"
+            elif _plan_key(loser)[4] < _plan_key(winner)[4]:
+                loser_reason = "lower_knowledge_fit"
+            else:
+                loser_reason = "lower_avgR_or_strat"
             recall = probes[winner]
             best = recall["best_match"]
             avg_txt = (
@@ -409,9 +534,54 @@ class SignalEngineService:
                 if recall.get("avg_expectancy_r") is not None
                 else "n/a"
             )
+            strat_exp = _strat_exp(winner)
+            strat_txt = f"{strat_exp:+.2f}R" if strat_exp is not None else "n/a"
+            tier_txt = 60 if tier_rank.get(winner, 0) >= 2 else 50
+            details["plan"] = {
+                "winner": winner,
+                "loser": loser,
+                "loser_reason": loser_reason,
+                "htf_majority": htf_majority,
+                "strategy_expectancy_r": {
+                    side: _strat_exp(side) for side in ("BUY", "SELL")
+                },
+                "extended_knowledge": ext_checks,
+                "knowledge_applied": [
+                    "win-trade context recall (tier/score/avgR)",
+                    "win-strategy expectancy",
+                    "htf trend (H1/H4/D1)",
+                    "knowledge checks: OTE/divergence/ADX/IPDA/PO3",
+                    "knowledge checks: OB/breaker/supply-demand/rejection",
+                    "knowledge checks: turtle-soup/displacement/inducement",
+                    "knowledge checks: 2022-model sequence, unicorn overlap",
+                    "breakeven stop management (+1R, monitor cycle)",
+                ],
+                "knowledge_not_applicable": [
+                    "SMT divergence (needs correlated-pair feed)",
+                    "scaling-in/out & pyramiding (single-bracket execution)",
+                    "trailing beyond breakeven (TP fixed at 1.5R)",
+                    "quarterly & macro-time exact windows (text-only)",
+                ],
+            }
+            ext_txt = ""
+            if ext_checks:
+                w_ext = ext_checks.get(winner, {})
+                ext_txt = (
+                    f" EXT OTE{w_ext.get('OTE_ZONE', 0):+d} DIV{w_ext.get('RSI_DIVERGENCE', 0):+d}"
+                    f" ADX{w_ext.get('ADX_STRENGTH', 0):+d} IPDA{w_ext.get('IPDA_RANGE', 0):+d}"
+                    f" PO3{w_ext.get('PO3_PHASE', 0):+d}"
+                    f" OB{w_ext.get('ORDER_BLOCK', 0):+d} BRK{w_ext.get('BREAKER', 0):+d}"
+                    f" SD{w_ext.get('SUPPLY_DEMAND', 0):+d} REJ{w_ext.get('REJECTION', 0):+d}"
+                    f" TS{w_ext.get('TURTLE_SOUP', 0):+d} DSP{w_ext.get('DISPLACEMENT', 0):+d}"
+                    f" IND{w_ext.get('INDUCEMENT', 0):+d} M22{w_ext.get('MODEL_2022', 0):+d}"
+                    f" UNI{w_ext.get('UNICORN', 0):+d}"
+                )
             note = (
                 f"BRAIN_ONLY_CTX {winner} (recall n={recall['match_count']} "
                 f"best={str(best['title'])[:30]} ({best['score']}/100, avg {avg_txt}))"
+                f" · BRAIN_PLAN {winner} (tier>={tier_txt} strat={strat_txt} "
+                f"htf={'OK' if not _htf_fights(winner) else 'FIGHT'}"
+                f" | {loser} rejected:{loser_reason}){ext_txt}"
             )
             return winner, note, details
 
@@ -604,6 +774,10 @@ class SignalEngineService:
         engine_mode = self.get_engine_mode()
         brain_note: str | None = None
         final_signal = pred.final_signal
+        # Higher-timeframe context (H1/H4/D1 trend signs) feeds the brain
+        # scenario in BRAIN_ONLY and BOTH recall, so every decider checks
+        # the same M15 + HTF picture (AI already gets HTF via features).
+        htf_summary = htf_trend_summary(candles_by_tf)
         if engine_mode == "BRAIN_ONLY":
             brain_dir, brain_note, _brain_details = self._brain_only_decision(
                 self._build_current_scenario(
@@ -612,7 +786,11 @@ class SignalEngineService:
                     indicators=self._indicators_from_row(
                         mtf_df.iloc[-1] if not mtf_df.empty else None
                     ),
-                )
+                    htf=htf_summary,
+                ),
+                candles_by_tf=candles_by_tf,
+                mtf_df=mtf_df,
+                decision_time=pred.decision_time_utc,
             )
             final_signal = brain_dir or "HOLD"
         elif pred.final_signal in ("BUY", "SELL") and engine_mode == "BOTH":
@@ -631,6 +809,7 @@ class SignalEngineService:
                         indicators=self._indicators_from_row(
                             mtf_df.iloc[-1] if not mtf_df.empty else None
                         ),
+                        htf=htf_summary,
                     )
                 )
                 if recall.get("found") and recall.get("best_match"):

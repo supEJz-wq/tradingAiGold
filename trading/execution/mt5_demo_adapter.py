@@ -42,6 +42,10 @@ class DemoExecutionAdapterProtocol(Protocol):
 
     def close_position(self, position_ticket: int) -> OrderExecutionResult: ...
 
+    def modify_position_sl_tp(
+        self, position_ticket: int, stop_loss: float, take_profit: float
+    ) -> OrderExecutionResult: ...
+
 
 class MT5DemoExecutionAdapter:
     """Strictly demo-account-only MT5 order and position execution adapter."""
@@ -357,6 +361,55 @@ class MT5DemoExecutionAdapter:
                 position_ticket=position_ticket,
                 executed_price=float(getattr(result, "price", close_price)) if success else None,
                 filled_volume=float(getattr(result, "volume", pos.volume)) if success else None,
+            )
+        finally:
+            self._mt5.shutdown()
+
+    def modify_position_sl_tp(
+        self, position_ticket: int, stop_loss: float, take_profit: float
+    ) -> OrderExecutionResult:
+        """Move SL/TP on an open position (TRADE_ACTION_SLTP)."""
+        self._ensure_demo_session()
+        try:
+            raw = self._mt5.positions_get(ticket=position_ticket)
+            if not raw:
+                raise LookupError(f"Open MT5 demo position {position_ticket} not found.")
+            pos = raw[0]
+            info = self._mt5.symbol_info(pos.symbol)
+            digits = int(info.digits) if info is not None else 2
+            payload = {
+                "action": int(self._mt5.TRADE_ACTION_SLTP),
+                "symbol": str(pos.symbol),
+                "position": int(pos.ticket),
+                "sl": round(float(stop_loss), digits),
+                "tp": round(float(take_profit), digits),
+                "magic": int(pos.magic),
+                "comment": "GoldAI-Demo-BE",
+                "type_time": int(self._mt5.ORDER_TIME_GTC),
+            }
+            result = self._mt5.order_send(payload)
+            if result is None:
+                code, msg = self._mt5.last_error()
+                return OrderExecutionResult(
+                    success=False,
+                    retcode=int(code),
+                    message=f"Modify order_send returned None ({code}): {msg}",
+                    order_ticket=None,
+                    deal_ticket=None,
+                    position_ticket=position_ticket,
+                    executed_price=None,
+                    filled_volume=None,
+                )
+            retcode = int(result.retcode)
+            return OrderExecutionResult(
+                success=retcode == int(self._mt5.TRADE_RETCODE_DONE),
+                retcode=retcode,
+                message=str(getattr(result, "comment", f"Retcode {retcode}")),
+                order_ticket=int(getattr(result, "order", 0) or 0),
+                deal_ticket=int(getattr(result, "deal", 0) or 0),
+                position_ticket=position_ticket,
+                executed_price=None,
+                filled_volume=None,
             )
         finally:
             self._mt5.shutdown()

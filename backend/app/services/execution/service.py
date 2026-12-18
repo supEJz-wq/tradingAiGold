@@ -41,6 +41,15 @@ def _dec(val: float, places: int) -> Decimal:
     return Decimal(f"{val:.{places}f}")
 
 
+def _dec_or_none(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 class DemoExecutionService:
     """Controlled demo-account-only execution service gated by Phase 6 RiskEngine."""
 
@@ -250,8 +259,25 @@ class DemoExecutionService:
         if engine_mode == "AI_ONLY":
             return True, "SECOND_BRAIN_RECHECK_OFF (AI_ONLY mode)", None
         if engine_mode == "BRAIN_ONLY":
+            # Re-run the same plan with current candles so the extended
+            # knowledge checks (OTE/IPDA/PO3 from raw candles) apply at
+            # execution time too; failures degrade to ctx-only scoring.
+            candles_by_tf = None
+            try:
+                from app.services.analysis.service import TIMEFRAMES, AnalysisService
+
+                analysis = AnalysisService(db=self.db)
+                candles_by_tf = {
+                    tf: analysis.load_candles_df(
+                        symbol_id=signal.SymbolID, timeframe=tf, limit=1500
+                    )
+                    for tf in TIMEFRAMES
+                }
+            except Exception:
+                candles_by_tf = None
             brain_dir, brain_msg, brain_details = svc._brain_only_decision(
-                svc._scenario_from_stored_signal(signal)
+                svc._scenario_from_stored_signal(signal),
+                candles_by_tf=candles_by_tf,
             )
             context = (brain_details or {}).get("context") or {}
             recall = context.get(signal.FinalSignal)
@@ -739,6 +765,78 @@ class DemoExecutionService:
             "reconciled_closed": reconciled_closed,
             "mismatches": mismatches,
         }
+
+    def manage_open_positions(self) -> dict[str, int]:
+        """Breakeven management from the Entry/Exit knowledge nodes.
+
+        Once an open demo trade is >= +1R in favour, move its stop to
+        entry plus a small buffer (5% of the initial risk distance) so the
+        trade can no longer lose. Idempotent: the moved SL is persisted on
+        the trade row, so later cycles skip it. Adapters without
+        ``modify_position_sl_tp`` (test doubles) are skipped gracefully.
+        """
+        modify = getattr(self.adapter, "modify_position_sl_tp", None)
+        open_rows = list(
+            self.db.scalars(
+                select(DemoTrade).where(DemoTrade.ExecutionStatus == "OPEN")
+            ).all()
+        )
+        if modify is None or not open_rows:
+            return {"checked_trades": len(open_rows), "moved_to_breakeven": 0}
+
+        live_by_ticket = {
+            p.position_ticket: p for p in self.adapter.get_open_positions()
+        }
+        moved = 0
+        for row in open_rows:
+            ticket = row.MT5PositionTicket
+            live = live_by_ticket.get(ticket) if ticket is not None else None
+            if live is None:
+                continue
+            entry = _dec_or_none(row.ExecutedPrice) or _dec_or_none(row.RequestedPrice)
+            sl = _dec_or_none(row.StopLossPrice)
+            tp = _dec_or_none(row.TakeProfitPrice)
+            if entry is None or sl is None or tp is None:
+                continue
+            is_buy = (row.Direction or "").upper() == "BUY"
+            # Already protected (SL on the profit side of entry)?
+            if (is_buy and sl >= entry) or (not is_buy and sl <= entry):
+                continue
+            risk_dist = abs(entry - tp) / 1.5 if tp != entry else abs(entry - sl)
+            if risk_dist <= 0:
+                continue
+            current = float(live.current_price)
+            favourable = (current - entry) if is_buy else (entry - current)
+            if favourable < risk_dist:
+                continue
+            buffer = risk_dist * 0.05
+            new_sl = entry + buffer if is_buy else entry - buffer
+            symbol = self.db.get(TradingSymbol, row.SymbolID)
+            digits = int(symbol.Digits) if symbol is not None else 2
+            new_sl = round(new_sl, digits)
+            res = modify(int(ticket), new_sl, float(tp))
+            if res.success:
+                row.StopLossPrice = _dec(new_sl, 5)
+                moved += 1
+                self._log_system(
+                    "INFO",
+                    f"Moved stop to breakeven for demo trade {row.DemoTradeID} "
+                    f"(ticket {ticket}) at +1R: SL -> {new_sl}",
+                    {
+                        "demo_trade_id": row.DemoTradeID,
+                        "position_ticket": int(ticket),
+                        "new_stop_loss": new_sl,
+                    },
+                )
+            else:
+                self._log_system(
+                    "WARNING",
+                    f"Breakeven stop move failed for demo trade {row.DemoTradeID}: {res.message}",
+                    {"demo_trade_id": row.DemoTradeID, "retcode": res.retcode},
+                )
+        if moved:
+            self.db.commit()
+        return {"checked_trades": len(open_rows), "moved_to_breakeven": moved}
 
     def close_position(
         self,

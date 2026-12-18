@@ -683,6 +683,692 @@ SMC_ICT_FUNDAMENTALS: list[tuple[str, str, str | None, str, list[str]]] = [
     ),
 ]
 
+BABYPIPS_ORDERS = "https://www.babypips.com/learn/forex/types-of-orders"
+BABYPIPS_EXITS5 = (
+    "https://www.babypips.com/trading/psychology-5-exit-strategies-consider-2024-09-30"
+)
+BABYPIPS_SL = "https://www.babypips.com/learn/forex/stop-loss-whats-that"
+BABYPIPS_TRAIL_PDF = (
+    "https://babypips-discourse-media-production.s3.amazonaws.com/original/3X/a/8/"
+    "a84c32dc829e009c036932bae031965c74ac7cb2.pdf"
+)
+INV_TRAIL = "https://www.investopedia.com/terms/t/trailingstop.asp"
+INV_SL = "https://www.investopedia.com/articles/stocks/09/use-stop-loss.asp"
+INV_EXIT_SIMPLE = (
+    "https://www.investopedia.com/articles/active-trading/020915/"
+    "mustknow-simple-effective-exit-trading-strategies.asp"
+)
+INV_SCALEOUT = "https://www.investopedia.com/terms/s/scale-out.asp"
+SYQ_STOPS = "https://github.com/jefrnc/start-your-quant/blob/main/docs/risk/stops.md"
+
+ENTRY_EXIT_FUNDAMENTALS: list[tuple[str, str, str | None, str, list[str]]] = [
+    (
+        "Entry: Order Types & Execution (Market, Limit, Stop)",
+        "CONCEPT",
+        "M15",
+        "Market orders fill now at the best available price (certainty, "
+        "possible slippage); limit orders fill only at your price or better "
+        "(price control, may never fill); stop orders trigger a market order "
+        "once price reaches the trigger (used for stops and breakouts, with "
+        "gap/slippage risk in fast markets). GoldAI enters demo trades with "
+        "market orders at signal time and immediately attaches SL/TP — the "
+        "entry-drift gate exists precisely because market fills can chase.\n"
+        f"Sources: {BABYPIPS_ORDERS} ; {INV_SL}",
+        ["entry", "orders", "execution", "market-order"],
+    ),
+    (
+        "Entry: Bracket Orders (Entry + Stop + Target Planned Together)",
+        "CONCEPT",
+        "M15",
+        "A bracket order packages entry, stop-loss and take-profit as one "
+        "plan (the two exits are one-cancels-other: whichever fills first "
+        "closes the trade). Deciding all three prices before entry removes "
+        "mid-trade improvisation: risk distance defines size, target "
+        "distance defines reward-to-risk. GoldAI already executes this way "
+        "(SL = 1.0xATR, TP = 1.5xATR attached at entry).\n"
+        f"Sources: {SYQ_STOPS} ; {BABYPIPS_ORDERS}",
+        ["entry", "bracket", "stop-loss", "take-profit"],
+    ),
+    (
+        "Entry: Confirmation & Timing (Don't Front-Run the Signal)",
+        "CONCEPT",
+        "M15",
+        "Good entries wait for confirmation instead of predicting: a candle "
+        "close through structure, a displacement leg, or a retracement to a "
+        "PD array — then enter. Entering early on the first poke is how "
+        "traders get caught by sweeps/Judas swings. The mirror rule is "
+        "entry drift: if price has already run far from the planned entry, "
+        "the trade is late, not better — GoldAI blocks fills whose drift "
+        "exceeds the ATR limit rather than chasing.\n"
+        f"Sources: {INV_PA} ; {BABYPIPS_TA} ; {ICT_LIB}/READING-ORDER.md",
+        ["entry", "confirmation", "timing", "displacement"],
+    ),
+    (
+        "Entry: Limit Entries at PD Arrays (Wait for the Retracement)",
+        "TECHNIQUE",
+        "M15",
+        "Instead of buying displacement highs, ICT-style entries place "
+        "limits at the arrays the displacement came from: FVG consequent "
+        "encroachment (50%), order blocks, OTE zone (62-79% fib) — buying "
+        "discount / selling premium on the retracement with invalidation "
+        "just beyond the array. Better price, defined invalidation; risk "
+        "is missing the trade if price never returns. GoldAI enters at "
+        "market on signal creation (no resting limits yet) — knowledge "
+        "layer for future limit-entry work.\n"
+        f"Sources: {ICT_LIB}/READING-ORDER.md ; {BABYPIPS_ORDERS} ; {INV_PA}",
+        ["entry", "limit-order", "pd-arrays", "ote", "retracement"],
+    ),
+    (
+        "Entry: Scaling In / Pyramiding (Add Only to Winners)",
+        "TECHNIQUE",
+        "M15",
+        "Scaling in means adding size only after the original entry proves "
+        "itself, moving the stop to breakeven/safer levels as you add so "
+        "total risk stays capped. Rules: never average down a loser, never "
+        "add without a stop update, and keep aggregate risk (all tranches) "
+        "within the per-trade risk budget. GoldAI currently opens single "
+        "positions per signal (cooldown + concurrent caps) — pyramiding is "
+        "knowledge-layer only.\n"
+        f"Sources: {BABYPIPS_EXITS5} ; {SYQ_RISK} ; {INV_RISK}",
+        ["entry", "scaling-in", "pyramiding", "position-management"],
+    ),
+    (
+        "Exit: Fixed Stop-Loss & Take-Profit Placement",
+        "CONCEPT",
+        "M15",
+        "The basic exit pair: a stop-loss beyond invalidation (structure, "
+        "swing, or volatility distance — never a fixed pip count, because "
+        "volatility changes what 'normal noise' is) and a take-profit limit "
+        "at a planned reward multiple. GoldAI: SL = 1.0xATR, TP = 1.5xATR "
+        "attached at entry, so every trade has a pre-defined 1.5R bracket. "
+        "Stops placed at round pip distances get hunted by normal noise; "
+        "ATR/structure placement survives it.\n"
+        f"Sources: {BABYPIPS_SL} ; {BABYPIPS_EXITS5} ; {SYQ_STOPS}",
+        ["exit", "stop-loss", "take-profit", "bracket"],
+    ),
+    (
+        "Exit: Trailing Stops (Let Winners Run, Lock Gains)",
+        "CONCEPT",
+        "M15",
+        "A trailing stop follows price at a fixed distance once the trade "
+        "moves profitably, only ever moving in the holder's favour (never "
+        "widening). It converts open profit into protected profit while "
+        "still capturing extended trends — the classic trend-follower exit, "
+        "where a few large trends pay for many small losses. Failure mode: "
+        "too-tight trails exit on normal pullbacks. GoldAI currently uses "
+        "fixed brackets (no trailing) — this node is the knowledge base "
+        "for a future trailing feature.\n"
+        f"Sources: {INV_TRAIL} ; {BABYPIPS_EXITS5} ; {SYQ_STOPS}",
+        ["exit", "trailing-stop", "trend-following"],
+    ),
+    (
+        "Exit: Move Stop to Breakeven (Free Trade)",
+        "TECHNIQUE",
+        "M15",
+        "After price moves a trigger distance in your favour (commonly "
+        "~1R, or a few ATR), move the stop to entry plus a small buffer "
+        "covering costs — the trade becomes risk-free: worst case scratches "
+        "at breakeven instead of losing. Do not move it too early (noise "
+        "will stop you out of eventual winners) and never move it backward. "
+        "GoldAI does not auto-breakeven today; documented here as the "
+        "standard next management layer after fixed brackets.\n"
+        f"Sources: {SYQ_STOPS} ; {BABYPIPS_EXITS5} ; {INV_SL}",
+        ["exit", "breakeven", "trade-management"],
+    ),
+    (
+        "Exit: Time Stop (Exit Stale Trades)",
+        "CONCEPT",
+        "M15",
+        "If a trade makes no progress within X bars, the premise is fading: "
+        "cut it and redeploy capital. Day traders time-stop at session end; "
+        "everyone time-stops before weekends/news gaps they don't want to "
+        "hold through. GoldAI's triple-barrier labeling has a built-in time "
+        "barrier (max holding bars), and demo trades carry the same idea — "
+        "a position that neither hits TP nor SL quickly deserves review "
+        "rather than indefinite holding.\n"
+        f"Sources: {BABYPIPS_EXITS5} ; internal: ai/labeling/triple_barrier.py",
+        ["exit", "time-stop", "holding-period"],
+    ),
+    (
+        "Early Exit: Cut When the Premise Breaks",
+        "CONCEPT",
+        "M15",
+        "Exit early when the reason for the trade dies before SL/TP: "
+        "structure shifts against you (CHoCH opposite), a liquidity sweep "
+        "fails and reverses, a macro surprise flips the news bias, or "
+        "price stalls at invalidation. Waiting for the full stop in a "
+        "broken thesis donates R back. This is subjective by nature — "
+        "predefine the invalidations when entering (structure level, "
+        "news event, bar count) so the early exit is a rule, not a feeling. "
+        "GoldAI's confluence checks at signal time mirror this logic in "
+        "reverse (fighting concepts block entry).\n"
+        f"Sources: {BABYPIPS_EXITS5} ; {INV_PA}",
+        ["exit", "early-exit", "invalidation", "cut-losses"],
+    ),
+    (
+        "Advanced Exit: Scaling Out & Partial Profits",
+        "TECHNIQUE",
+        "M15",
+        "Scaling out sells the position in slices: e.g. one-third near "
+        "75% of the way to target (banking profit, de-risking), one-third "
+        "at target, final third trailed behind structure. It balances "
+        "locking in gains vs capturing outliers, and psychologically "
+        "banking early wins reduces revenge/hope holding. GoldAI closes "
+        "full size at SL/TP only (single bracket) today — partials are a "
+        "future execution feature, documented here first.\n"
+        f"Sources: {INV_EXIT_SIMPLE} ; {INV_SCALEOUT} ; {BABYPIPS_EXITS5}",
+        ["exit", "scaling-out", "partial-profits", "advanced"],
+    ),
+    (
+        "Advanced Exit: Channel & ATR Trailing (Tighten as Profit Grows)",
+        "TECHNIQUE",
+        "M15",
+        "Channel exits trail the stop at the lowest low / highest high of "
+        "the last N bars: wide channel early (room to breathe), tightened "
+        "as open profit grows (e.g. 20-bar -> 10-bar -> 5-bar -> prior-day "
+        "extreme) — 'the more we have, the less we give back'. ATR "
+        "multiples do the same in volatility units (e.g. trail 2-3xATR). "
+        "Short channels (1-3 bars) suit runaway trends; long channels give "
+        "back more before exiting. Choose by objective: preserve profit vs "
+        "capture the full trend.\n"
+        f"Sources: {BABYPIPS_TRAIL_PDF} ; {SYQ_STOPS}",
+        ["exit", "trailing-stop", "channel-exit", "atr", "advanced"],
+    ),
+    (
+        "Advanced Exit: Volatility-Adjusted & Time-Based Stop Width",
+        "TECHNIQUE",
+        "M15",
+        "Scale stop distance with conditions instead of one fixed offset: "
+        "wider stops when volatility is expanding (or at the open/around "
+        "news), tighter in quiet conditions; composite stops take the most "
+        "conservative (closest) of fixed-% / ATR / structure levels. The "
+        "failure mode to avoid is a fixed points stop in a volatility "
+        "regime change — noise alone will stop you out. GoldAI's ATR-based "
+        "SL is the core of this already; regime-scaled width is the "
+        "documented extension.\n"
+        f"Sources: {SYQ_STOPS} ; {INV_SL} ; {BABYPIPS_SL}",
+        ["exit", "volatility-adjusted", "stops", "advanced"],
+    ),
+    (
+        "Advanced Exit: Parabolic SAR Trailing",
+        "TECHNIQUE",
+        "M15",
+        "Parabolic SAR trails a stop that accelerates toward price as the "
+        "trend extends (dot distance shrinks) and flips sides on trend "
+        "reversal — the flip itself is the exit signal. It behaves like an "
+        "accelerating trailing stop: loose at trend start, tightening as "
+        "the move matures. Useful for trend-riding exits; whipsaws in "
+        "ranges, so pair with a regime/trend filter. Knowledge layer — "
+        "GoldAI does not compute SAR today.\n"
+        f"Sources: {SYQ_STOPS} ; {BABYPIPS_TA}",
+        ["exit", "parabolic-sar", "trailing", "advanced"],
+    ),
+    (
+        "Entry/Exit: Dynamic Targets & Pressing Advantage",
+        "CONCEPT",
+        "M15",
+        "Instead of a fixed target for every trade, extend targets when "
+        "price keeps taking levels (breakout through R1 -> aim R2 -> trail "
+        "beyond), and cut targets short when momentum dies. Combined with "
+        "trailing stops and adds, this is 'pressing advantage': the exit "
+        "adapts to the move's strength rather than a static plan. Guardrail "
+        "from all sources: dynamic management never widens risk — stops "
+        "only move favourably, size only grows on proven winners.\n"
+        f"Sources: {BABYPIPS_EXITS5} ; {INV_TRAIL} ; {SYQ_STOPS}",
+        ["entry", "exit", "dynamic-targets", "pressing", "advanced"],
+    ),
+]
+
+SUPER_ADVANCED_FUNDAMENTALS: list[tuple[str, str, str | None, str, list[str]]] = [
+    (
+        "Super Advanced ICT/SMC: ICT 2022 Model (Sweep → MSS → FVG Entry)",
+        "TECHNIQUE",
+        "M15",
+        "The ICT 2022 model in one sequence: price sweeps a liquidity pool "
+        "in the NY session, displaces back through structure (MSS with a "
+        "fair value gap left behind), and entry is taken on the retracement "
+        "to the FVG near edge with the stop beyond the FVG candle. It is "
+        "the packaged, teachable version of the primitives already in this "
+        "brain (sweep + shift + gap) — the model name adds a checklist, "
+        "not new edge. Paraphrased from the ICT library's model file.\n"
+        f"Sources: {ICT_LIB}/concepts/31-models/ict-2022-model.md ; "
+        f"{ICT_LIB}/READING-ORDER.md",
+        ["super-advanced", "ict", "2022-model", "fvg", "mss"],
+    ),
+    (
+        "Super Advanced ICT/SMC: ICT 2023 & 2024 Model Refinements",
+        "CONCEPT",
+        "H1",
+        "ICT's yearly model updates refine the same delivery: the 2023 "
+        "model integrates Quarterly Theory and macro-time windows into "
+        "the daily bias/entry selection; the 2024 model adds FVG "
+        "classification (immediate vs delayed rebalance), inversion FVGs "
+        "and propulsion blocks as entry-quality filters. Treat yearly "
+        "renames sceptically: verify each refinement independently in "
+        "backtest/forward data rather than adopting by authority.\n"
+        f"Sources: {ICT_LIB}/concepts/31-models/ict-2023-model.md ; "
+        f"{ICT_LIB}/concepts/31-models/ict-2024-model.md ; "
+        f"{ICT_LIB}/READING-ORDER.md",
+        ["super-advanced", "ict", "2023-model", "2024-model", "refinements"],
+    ),
+    (
+        "Super Advanced ICT/SMC: Unicorn Model (A++ Confluence)",
+        "TECHNIQUE",
+        "M15",
+        "The Unicorn is ICT's rarest confluence setup: a breaker block "
+        "overlapped by a nested fair value gap inside it, taken only with "
+        "higher-timeframe bias aligned and after a liquidity sweep. "
+        "Everything must agree at one price zone — breaker + FVG + bias + "
+        "sweep — which is why it is labelled A++. Rarity is the point: "
+        "most 'unicorns' on charts are missing at least one ingredient.\n"
+        f"Sources: {ICT_LIB}/concepts/31-models/unicorn-model.md ; "
+        f"{ICT_LIB}/concepts/05-pd-arrays/pd-array-hierarchy.md",
+        ["super-advanced", "ict", "unicorn", "confluence", "breaker"],
+    ),
+    (
+        "Super Advanced ICT/SMC: Venom & Zircon Models (2025–2026, Evolving)",
+        "CONCEPT",
+        "M15",
+        "The ICT library's newest named models: Venom (2025) built around a "
+        "pre-cash-open range fake-breakout (shown for US indices), and "
+        "Zircon (2026), which the library itself flags as demo-stage. "
+        "Honest framing: these are recently named, still-evolving "
+        "community teachings, not long-track-record methods — log them as "
+        "hypotheses to test, never as proven edge, and note the index "
+        "indices focus limits direct transfer to XAUUSD.\n"
+        f"Sources: {ICT_LIB}/concepts/31-models/venom-model.md ; "
+        f"{ICT_LIB}/concepts/31-models/zircon-model.md ; {ICT_LIB}/INDEX.md",
+        ["super-advanced", "ict", "venom", "zircon", "2025", "2026"],
+    ),
+    (
+        "Super Advanced ICT/SMC: PD Array Nesting & Confluence Matrix",
+        "CONCEPT",
+        "H1",
+        "Arrays overlap into stronger zones: when an FVG sits inside an "
+        "order block that sits inside premium/discount at equilibrium-plus, "
+        "the stack (nesting) is treated as higher conviction than any "
+        "single array. ICT's pre-trade PD-array matrix maps arrays across "
+        "timeframes in one table so nesting/confluence is decided before "
+        "entry, not discovered after. This is the formal version of "
+        "GoldAI's confluence idea: independent evidences stacking at one "
+        "price/time is what makes a setup exact-fit.\n"
+        f"Sources: {ICT_LIB}/concepts/05-pd-arrays/pd-array-nesting.md ; "
+        f"{ICT_LIB}/concepts/05-pd-arrays/pd-array-matrix.md ; "
+        f"{ICT_LIB}/concepts/05-pd-arrays/pd-array-confluence.md",
+        ["super-advanced", "ict", "pd-arrays", "nesting", "confluence", "matrix"],
+    ),
+    (
+        "Super Advanced ICT/SMC: Displacement & Institutional Order Flow",
+        "CONCEPT",
+        "M15",
+        "Displacement is ICT's energetic-move concept: a fast, one-sided "
+        "leg (big bodies, gaps left behind) signalling institutional "
+        "delivery versus lethargic two-way trade. Order-flow reading "
+        "extends it: bias flips on order-flow shifts, and the 'smart money "
+        "footprint' is a multi-signature confluence read. The library is "
+        "explicit that ICT gives qualitative energetic-vs-weak tests, no "
+        "numeric thresholds — any numeric displacement rule (range, "
+        "engulfing body size) is a trader-added formalisation to validate.\n"
+        f"Sources: {ICT_LIB}/concepts/09-displacement/displacement-definition.md ; "
+        f"{ICT_LIB}/concepts/09-displacement/displacement-strength-criteria.md ; "
+        f"{ICT_LIB}/concepts/03-order-flow/institutional-order-flow.md",
+        ["super-advanced", "ict", "displacement", "order-flow", "apd"],
+    ),
+    (
+        "Super Advanced ICT/SMC: Macro-to-Micro Framework & COT/OI Reads",
+        "CONCEPT",
+        "D1",
+        "ICT's macro-to-micro sequence: bond yields (30Y/10Y, interest-rate "
+        "triad) drive dollar direction, dollar selects the pair/asset, then "
+        "a daily PD array provides the entry. Supporting reads: CFTC "
+        "Commitment of Traders positioning (commercial buy/sell programs), "
+        "open interest as trend sponsorship, rate differentials as HTF "
+        "bias, and relative-strength ranking (the member refusing to follow "
+        "leads; the follower is sympathetic). GoldAI's news pillars + "
+        "intermarket concept are the local implementation of this idea.\n"
+        f"Sources: {ICT_LIB}/concepts/03-order-flow/macro-to-micro-framework.md ; "
+        f"{ICT_LIB}/concepts/03-order-flow/commitment-of-traders.md ; "
+        f"{ICT_LIB}/concepts/03-order-flow/interest-rate-triad.md",
+        ["super-advanced", "ict", "macro-to-micro", "cot", "open-interest", "dxy"],
+    ),
+    (
+        "Super Advanced ICT/SMC: Macro Times (Programmed Delivery Windows)",
+        "CONCEPT",
+        "M15",
+        "Macro times are five canonical 20-minute windows the ICT library "
+        "catalogues as programmed-delivery moments (pre-London early macro, "
+        "London-open macro/Judas window, NY pre-open, NY first-afternoon, "
+        "NY mid-afternoon last) — times when volatility bursts are expected "
+        "by the clock rather than by news. Use them as timing context: "
+        "expect expansion/sweeps inside macro windows, favour patience "
+        "outside them. Window labels here follow the library's file names; "
+        "convert times to your session clock (NY) before use.\n"
+        f"Sources: {ICT_LIB}/concepts/04-time-cycles/macro-times-overview.md ; "
+        f"{ICT_LIB}/INDEX.md",
+        ["super-advanced", "ict", "macro-times", "time", "volatility-windows"],
+    ),
+    (
+        "Super Advanced ICT/SMC: FOMC Two-Stage Delivery & News Protocols",
+        "CONCEPT",
+        "H1",
+        "ICT's news-delivery framing (2025 refinement): major releases "
+        "often deliver in two stages — an initial spike/manipulation leg "
+        "that grabs stops, then the real directional delivery once the "
+        "noise clears. Protocols per release (NFP, CPI/PCE): define "
+        "blackout windows around the print, expect the first move to be "
+        "trapped liquidity, and only trade the post-news structure shift. "
+        "GoldAI-side: news gate modes (blackout/confluence/strict) plus "
+        "the brain's FRED event-study nodes are the empirical counterpart.\n"
+        f"Sources: {ICT_LIB}/concepts/30-news-driven/fomc-two-stage-delivery.md ; "
+        f"{ICT_LIB}/concepts/30-news-driven/news-driven-overview.md ; "
+        f"{ICT_LIB}/concepts/30-news-driven/news-blackout-rules.md",
+        ["super-advanced", "ict", "fomc", "news", "blackout", "two-stage"],
+    ),
+    (
+        "Super Advanced ICT/SMC: IPDA Trailing Stop",
+        "TECHNIQUE",
+        "D1",
+        "ICT's IPDA trailing stop trails behind the interbank range "
+        "extremes: initially protected by the 40-day lookback extreme, "
+        "tightened to the 20-day extreme as the move matures — letting "
+        "the institutional range, not a fixed pip count, define give-back. "
+        "This is the ICT-native version of channel trailing (see Advanced "
+        "Exit: Channel & ATR Trailing) anchored to IPDA windows instead "
+        "of bar counts.\n"
+        f"Sources: {ICT_LIB}/concepts/32-risk-management/ipda-trailing-stop.md ; "
+        f"{ICT_LIB}/READING-ORDER.md",
+        ["super-advanced", "ict", "ipda", "trailing-stop"],
+    ),
+    (
+        "Super Advanced ICT/SMC: Loss Mitigation — Half-Size Re-entry",
+        "TECHNIQUE",
+        "M15",
+        "If a valid setup stops out, ICT loss-mitigation allows one "
+        "re-entry at half size with the stop placed below the whole order "
+        "block (not the first attempt's stop): the logic is that the first "
+        "stop was likely a liquidity grab, and the re-entry's target (R2) "
+        "is sized to repay the full prior loss. Discipline guardrails: "
+        "only for setups that met every rule the first time, only once, "
+        "and only at reduced size — re-entry without those conditions is "
+        "revenge trading with a name.\n"
+        f"Sources: {ICT_LIB}/concepts/32-risk-management/"
+        "loss-mitigation-half-size-reentry.md",
+        ["super-advanced", "ict", "loss-mitigation", "re-entry", "risk"],
+    ),
+    (
+        "Super Advanced ICT/SMC: Weekly Profiles & Manipulation Template",
+        "CONCEPT",
+        "D1",
+        "ICT catalogues twelve weekly range profiles (classic Tuesday, "
+        "Wednesday reversal, midweek, seek-and-destroy, weekly reversal…) "
+        "built on one empirical regularity: the week's extreme often forms "
+        "Mon-Wed. The manipulation template overlays entries/targets per "
+        "profile with a hard rule — the target array must sit on a lesser "
+        "timeframe than the entry array. Use profiles as a weekly planning "
+        "map (where is manipulation likely, where is delivery likely), "
+        "verified against your own gold data before trusting any profile.\n"
+        f"Sources: {ICT_LIB}/concepts/31-models/market-maker-manipulation-template.md ; "
+        f"{ICT_LIB}/concepts/25-htf-bias/weekly-range-profiles.md ; "
+        f"{ICT_LIB}/concepts/25-htf-bias/monday-wednesday-range.md",
+        ["super-advanced", "ict", "weekly-profiles", "manipulation-template"],
+    ),
+    (
+        "Super Advanced ICT/SMC: CRT — Candle Range Theory (Community-Attributed)",
+        "CONCEPT",
+        "M15",
+        "Candle Range Theory (CRT) is community-attributed (Romeo), not "
+        "ICT-original — the library keeps it in a separate category with "
+        "ICT's public commentary attached. Core idea: take the prior "
+        "candle's range; a wick sweep outside it that closes back inside "
+        "is a fade entry (turtle-soup family), a close outside is "
+        "continuation. Recorded here with its provenance flag intact — "
+        "useful pattern, but do not cite it as ICT canon.\n"
+        f"Sources: {ICT_LIB}/concepts/21-crt/candle-range-theory.md ; "
+        f"{ICT_LIB}/concepts/21-crt/ict-response-to-crt.md ; {ICT_LIB}/INDEX.md",
+        ["super-advanced", "ict", "crt", "candle-range", "community-attributed"],
+    ),
+    (
+        "Super Advanced ICT/SMC: HTF Daily Candle Entries",
+        "TECHNIQUE",
+        "D1",
+        "A mechanical ICT entry family on daily candles: after a down "
+        "candle in an uptrend context, a buy-stop sits at that candle's "
+        "open (breakout trigger) or a buy-limit at its close (retest "
+        "entry) — mirror for shorts. The daily candle becomes a portable "
+        "range whose break/retest defines the trade, independent of "
+        "lower-timeframe artistry. GoldAI relevance: analogous to swept-"
+        "range fades on H1/D1 context feeding M15 execution.\n"
+        f"Sources: {ICT_LIB}/concepts/31-models/htf-daily-candle-entries.md ; "
+        f"{ICT_LIB}/INDEX.md",
+        ["super-advanced", "ict", "daily-candle", "htf", "entry"],
+    ),
+    (
+        "Super Advanced ICT/SMC: OSOK & Million-Dollar Swing Models",
+        "CONCEPT",
+        "H1",
+        "ICT's swing-scale models: One-Shot-One-Kill (OSOK) executes on H1 "
+        "against monthly/weekly opposing arrays at low frequency; the "
+        "Million-Dollar Swing Setup assembles six gated stages (market "
+        "selection, bias, arrays, entry order type by array, quarterly "
+        "management). Both emphasise patience and sponsorship-verified "
+        "markets over frequency. Included as the swing-trading end of the "
+        "ICT spectrum vs GoldAI's intraday M15 focus.\n"
+        f"Sources: {ICT_LIB}/concepts/31-models/one-shot-one-kill.md ; "
+        f"{ICT_LIB}/concepts/31-models/million-dollar-swing-setup.md ; "
+        f"{ICT_LIB}/INDEX.md",
+        ["super-advanced", "ict", "osok", "swing", "million-dollar-setup"],
+    ),
+    (
+        "Super Advanced ICT/SMC: Equilibrium & Mean Threshold",
+        "CONCEPT",
+        "M15",
+        "Equilibrium is the 50% midpoint of any reference range and the "
+        "ICT decision pivot: premium above, discount below, and most "
+        "delivery expectations are measured from it. The mean threshold "
+        "(MT) is an order block's body midpoint — the line not to be "
+        "violated on a closing basis (bodies, not wicks), used as the "
+        "invalidation reference for OB entries. GoldAI's premium/discount "
+        "confluence check is the dealing-range version of this idea.\n"
+        f"Sources: {ICT_LIB}/concepts/27-equilibrium/mean-threshold.md ; "
+        f"{ICT_LIB}/concepts/27-equilibrium/equilibrium-as-decision-point.md",
+        ["super-advanced", "ict", "equilibrium", "mean-threshold", "invalidation"],
+    ),
+]
+
+BABYPIPS_TRENDLINES = "https://www.babypips.com/learn/forex/trend-lines"
+BABYPIPS_CHANNELS = "https://www.babypips.com/learn/forex/trend-channels"
+BABYPIPS_TRENDING = "https://www.babypips.com/learn/forex/what-is-a-trending-market"
+BABYPIPS_MAS = "https://www.babypips.com/learn/forex/moving-averages"
+BABYPIPS_INDICATORS = "https://www.babypips.com/learn/forex/summary-common-chart-indicators"
+INV_TREND = "https://www.investopedia.com/terms/t/trend.asp"
+INV_TRENDLINE = "https://www.investopedia.com/terms/t/trendline.asp"
+INV_DOW = "https://www.investopedia.com/terms/d/dowtheory.asp"
+FIDELITY_TREND = (
+    "https://www.fidelity.com/learning-center/trading-investing/"
+    "technical-analysis/basic-concepts-trend"
+)
+
+TREND_FUNDAMENTALS: list[tuple[str, str, str | None, str, list[str]]] = [
+    (
+        "Trend: Uptrend (Higher Highs & Higher Lows)",
+        "CONCEPT",
+        "H1",
+        "An uptrend is price making progressively higher swing highs and "
+        "higher swing lows: each rally exceeds the last peak and each "
+        "pullback holds above the last low. Demand exceeds supply at every "
+        "retracement. The trend is intact while that sequence holds and is "
+        "questioned only when a low breaks the prior low (structure "
+        "shift). GoldAI encodes this as trend_dir +1, EMA 9>21>50 stack, "
+        "and HH/HL structure checks in confluence.\n"
+        f"Sources: {BABYPIPS_TRENDING} ; {INV_TREND} ; {FIDELITY_TREND}",
+        ["trend", "uptrend", "higher-highs", "higher-lows", "basic"],
+    ),
+    (
+        "Trend: Downtrend (Lower Highs & Lower Lows)",
+        "CONCEPT",
+        "H1",
+        "A downtrend is price making lower swing highs and lower swing "
+        "lows: each bounce stalls below the last peak and each drop breaks "
+        "the last low. Supply exceeds demand at every rally. The mirror of "
+        "the uptrend — GoldAI encodes trend_dir -1, EMA 9<21<50, LH/LL "
+        "structure. Shorting into strength against this sequence is "
+        "fighting the trend; bounces are selling opportunities only while "
+        "the sequence holds.\n"
+        f"Sources: {BABYPIPS_TRENDING} ; {INV_TREND} ; {FIDELITY_TREND}",
+        ["trend", "downtrend", "lower-highs", "lower-lows", "basic"],
+    ),
+    (
+        "Trend: Sideways / Range (No Trend)",
+        "CONCEPT",
+        "M15",
+        "Sideways means price swings between a flat ceiling (resistance) "
+        "and floor (support) without progress either way. Trend tools "
+        "whipsaw here — crossovers flip constantly — so the correct "
+        "responses are mean-reversion within the range (buy floor, sell "
+        "ceiling) or standing aside. GoldAI's confluence treats a flat "
+        "HTF majority as neutral rather than inventing a direction.\n"
+        f"Sources: {BABYPIPS_TRENDLINES} ; {INV_TREND} ; {BABYPIPS_CHANNELS}",
+        ["trend", "sideways", "range", "consolidation", "basic"],
+    ),
+    (
+        "Trend: Trend Lines (Draw 2 Points, Confirm With 3)",
+        "CONCEPT",
+        "H1",
+        "A trend line connects two major swing lows (uptrend) or highs "
+        "(downtrend); a third touch confirms it. Two classic uses: bounce "
+        "(buy the line in an uptrend / sell it in a downtrend, stop just "
+        "beyond the line or the touching swing) and break-and-retest "
+        "(wait for price to reject the broken line from the other side). "
+        "Cardinal rule from BabyPips: never force a line through many "
+        "candles to fit your bias — if it has to cut through price, the "
+        "line is invalid. GoldAI does not draw lines; its structure check "
+        "is the algorithmic equivalent.\n"
+        f"Sources: {BABYPIPS_TRENDLINES} ; {INV_TRENDLINE} ; {FIDELITY_TREND}",
+        ["trend", "trend-lines", "bounce", "break-retest", "basic"],
+    ),
+    (
+        "Trend: Moving Averages & EMA Stacking",
+        "CONCEPT",
+        "H1",
+        "Three reads, all from BabyPips' moving-average lesson: price "
+        "mostly above its MA = uptrend (mostly below = downtrend); MA "
+        "slope up/down/flat; and two-MA order — fast above slow in "
+        "uptrends, fast below slow in downtrends, constant crossing in "
+        "ranges. One close across the average means little: MAs lag by "
+        "construction, so a single sharp candle is not a trend change. "
+        "GoldAI's EMA 9/21/50 stack and 21/50 diff are exactly this tool, "
+        "computed on M15 (base) plus H1/H4/D1 trend signs.\n"
+        f"Sources: {BABYPIPS_MAS} ; {INV_TREND}",
+        ["trend", "moving-averages", "ema", "basic"],
+    ),
+    (
+        "Advanced Trend: Trend Channels (Ascending / Descending / Horizontal)",
+        "CONCEPT",
+        "H1",
+        "A channel is a trend line plus a parallel line through the "
+        "opposite swings: ascending (buy near the lower line, target the "
+        "upper), descending (sell near the upper line), horizontal "
+        "(range: buy bottom, sell top). The channel lines act as dynamic "
+        "support/resistance and also define where the trend is stretched "
+        "(trading the far line against the trend is counter-trend — high "
+        "risk). A channel break with a retest is a trend-change candidate, "
+        "not an automatic reversal signal.\n"
+        f"Sources: {BABYPIPS_CHANNELS} ; {BABYPIPS_TRENDLINES}",
+        ["trend", "channels", "advanced", "ascending", "descending"],
+    ),
+    (
+        "Advanced Trend: ADX & Trend Strength (Direction Comes From Elsewhere)",
+        "CONCEPT",
+        "H1",
+        "ADX measures trend strength, not direction: above ~25 = trending "
+        "(above 50 very strong), below ~20 = weak/ranging, 20-25 unclear. "
+        "Direction must come from its companion (+DI/-DI) or a moving "
+        "average — ADX alone only tells you whether trend methods apply "
+        "at all. BabyPips pairs it with the Choppiness Index (below 38.2 "
+        "trending, above 61.8 ranging) as an independent strength read. "
+        "GoldAI carries adx_14 as a model feature; confluence uses EMA "
+        "trend signs for direction instead.\n"
+        f"Sources: {BABYPIPS_TRENDING} ; {BABYPIPS_INDICATORS}",
+        ["trend", "adx", "strength", "advanced", "choppiness"],
+    ),
+    (
+        "Advanced Trend: Dow Theory & Trend Lengths (Primary / Secondary / Minor)",
+        "CONCEPT",
+        "D1",
+        "Dow's lengths: primary trend (1 year+, the tide), secondary "
+        "(1-3 months, the waves), minor (<1 month, the ripples). Each "
+        "length interacts with the next: in a rising primary trend, "
+        "secondary rallies are larger and retracements smaller; in a "
+        "falling primary, rallies shrink and retracements deepen. "
+        "Practical use: classify which length you are trading and align "
+        "the smaller with the larger — GoldAI's D1/H4 bias over H1/M15 "
+        "execution is this principle in system form.\n"
+        f"Sources: {INV_DOW} ; {FIDELITY_TREND}",
+        ["trend", "dow-theory", "primary-secondary-minor", "advanced"],
+    ),
+    (
+        "Advanced Trend: Retracement vs Reversal (Don't Call It Early)",
+        "CONCEPT",
+        "H1",
+        "A retracement is a counter-move inside an intact trend (pullback "
+        "holds above the prior low in an uptrend, trend line/MA holds); a "
+        "reversal breaks that structure and keeps going. One candle close "
+        "beyond the line/MA is a warning, not proof — Fidelity/BabyPips "
+        "both stress confirming with additional tools (structure break + "
+        "failure to reclaim). Calling reversals early is how traders short "
+        "uptrends and buy downtrends; GoldAI's structure check encodes "
+        "exactly this distinction (range = neutral, break = shift).\n"
+        f"Sources: {FIDELITY_TREND} ; {BABYPIPS_TRENDING} ; {BABYPIPS_MAS}",
+        ["trend", "retracement", "reversal", "advanced"],
+    ),
+    (
+        "Advanced Trend: Trading With the Trend (Entries on Pullbacks)",
+        "TECHNIQUE",
+        "M15",
+        "The trend-trading playbook: identify HH/HL or LH/LL structure, "
+        "wait for the pullback to the trend line / moving average / "
+        "discount-or-premium array, enter in the trend direction with the "
+        "stop beyond the structure that invalidates it, target the next "
+        "swing or opposite channel line. Counter-trend trades at the far "
+        "channel line are a separate, higher-risk style — not the default. "
+        "GoldAI's confluence is this playbook scored: HTF trend core must "
+        "agree before any entry.\n"
+        f"Sources: {BABYPIPS_TRENDLINES} ; {BABYPIPS_CHANNELS} ; {INV_TREND}",
+        ["trend", "trend-following", "pullback", "entries", "advanced"],
+    ),
+    (
+        "Advanced Trend: Trend Failure — Breaker & Failure Swings",
+        "CONCEPT",
+        "H1",
+        "ICT's institutional swing points: a trend fails at a breaker "
+        "swing point (structure breaks the other way after a liquidity "
+        "run) or a failure swing (price cannot take out the prior extreme "
+        "and reverses) — the only two ways ICT says a market turns. "
+        "Combine with the classic warning: a single break is a warning; "
+        "confirmation is the failed reclaim/retest. This is the advanced "
+        "end of retracement-vs-reversal: failure swings end trends, "
+        "ordinary pullbacks don't.\n"
+        f"Sources: {ICT_LIB}/concepts/01-market-structure/institutional-swing-points.md ; "
+        f"{ICT_LIB}/INDEX.md ; {FIDELITY_TREND}",
+        ["trend", "failure-swing", "breaker", "reversal", "advanced", "ict"],
+    ),
+    (
+        "Advanced Trend: Multi-Timeframe Trend Alignment",
+        "TECHNIQUE",
+        "H1",
+        "Dow's lengths applied as a top-down routine: D1/H4 set the "
+        "primary bias, H1 sets the secondary direction, M15 times the "
+        "entry. Alignment (all lengths same sign) = highest-conviction "
+        "trend participation; conflict (e.g. M15 bounce inside H1 down) = "
+        "counter-trend speculation, sized and gated accordingly. GoldAI "
+        "implements this literally: AI features span M15/H1/H4/D1, brain "
+        "scenarios carry H1/H4/D1 trend signs, and confluence takes the "
+        "HTF majority vote as a core check.\n"
+        f"Sources: {FIDELITY_TREND} ; {INV_DOW} ; {BABYPIPS_TRENDING}",
+        ["trend", "multi-timeframe", "alignment", "top-down", "advanced"],
+    ),
+]
+
 # (from_title, to_title, relation)
 SEMANTIC_LINKS = [
     (
@@ -811,10 +1497,134 @@ SEMANTIC_LINKS = [
         "SMC/ICT: Consequent Encroachment & FVG Variants (IFVG, BPR)",
         "ENTERS_WITH",
     ),
+    (
+        "Exit: Trailing Stops (Let Winners Run, Lock Gains)",
+        "Fundamentals: Risk-Reward & Trade Management",
+        "MANAGES",
+    ),
+    (
+        "Advanced Exit: Scaling Out & Partial Profits",
+        "Fundamentals: Position Sizing",
+        "REDUCES_EXPOSURE_OF",
+    ),
+    (
+        "Exit: Move Stop to Breakeven (Free Trade)",
+        "Exit: Fixed Stop-Loss & Take-Profit Placement",
+        "MODIFIES",
+    ),
+    (
+        "Advanced Exit: Channel & ATR Trailing (Tighten as Profit Grows)",
+        "Advanced: Volatility Regimes & Market States",
+        "SCALES_WITH",
+    ),
+    (
+        "Early Exit: Cut When the Premise Breaks",
+        "Entry: Confirmation & Timing (Don't Front-Run the Signal)",
+        "MIRRORS",
+    ),
+    (
+        "Entry: Bracket Orders (Entry + Stop + Target Planned Together)",
+        "Fundamentals: Risk-Reward & Trade Management",
+        "IMPLEMENTS",
+    ),
+    (
+        "Entry/Exit: Dynamic Targets & Pressing Advantage",
+        "Exit: Trailing Stops (Let Winners Run, Lock Gains)",
+        "PAIRS_WITH",
+    ),
+    (
+        "Advanced Exit: Volatility-Adjusted & Time-Based Stop Width",
+        "Fundamentals: Volatility & ATR",
+        "APPLIES",
+    ),
+    (
+        "Super Advanced ICT/SMC: ICT 2022 Model (Sweep → MSS → FVG Entry)",
+        "Advanced: Fair Value Gaps & Imbalances",
+        "ENTERS_WITH",
+    ),
+    (
+        "Super Advanced ICT/SMC: Unicorn Model (A++ Confluence)",
+        "SMC/ICT: Breaker & Mitigation Blocks",
+        "REQUIRES",
+    ),
+    (
+        "Super Advanced ICT/SMC: PD Array Nesting & Confluence Matrix",
+        "SMC/ICT: Dealing Range & PD Array Hierarchy",
+        "STACKS_WITHIN",
+    ),
+    (
+        "Super Advanced ICT/SMC: Displacement & Institutional Order Flow",
+        "Advanced: Market Structure Shift & Breaks (BOS/CHoCH)",
+        "CONFIRMS",
+    ),
+    (
+        "Super Advanced ICT/SMC: Macro-to-Micro Framework & COT/OI Reads",
+        "Advanced: Intermarket Drivers — Dollar, Real Yields & Gold/Silver",
+        "FRAMES",
+    ),
+    (
+        "Super Advanced ICT/SMC: FOMC Two-Stage Delivery & News Protocols",
+        "Fundamentals: News & Macro Drivers for Gold",
+        "REFINES",
+    ),
+    (
+        "Super Advanced ICT/SMC: IPDA Trailing Stop",
+        "Exit: Trailing Stops (Let Winners Run, Lock Gains)",
+        "ANCHORS",
+    ),
+    (
+        "Super Advanced ICT/SMC: Macro Times (Programmed Delivery Windows)",
+        "Advanced: Kill Zones & Intraday Manipulation Windows",
+        "TIMES_WITHIN",
+    ),
+    (
+        "Super Advanced ICT/SMC: Weekly Profiles & Manipulation Template",
+        "SMC/ICT: Power of Three (Accumulation–Manipulation–Distribution)",
+        "MAPS",
+    ),
+    (
+        "Super Advanced ICT/SMC: Equilibrium & Mean Threshold",
+        "Advanced: Premium, Discount & Fibonacci Equilibrium",
+        "GROUNDS",
+    ),
+    (
+        "Trend: Uptrend (Higher Highs & Higher Lows)",
+        "Fundamentals: Trend & Market Structure",
+        "DEFINES",
+    ),
+    (
+        "Trend: Downtrend (Lower Highs & Lower Lows)",
+        "Fundamentals: Trend & Market Structure",
+        "DEFINES",
+    ),
+    (
+        "Advanced Trend: Trend Channels (Ascending / Descending / Horizontal)",
+        "Advanced Exit: Channel & ATR Trailing (Tighten as Profit Grows)",
+        "BOUNDARIES_FOR",
+    ),
+    (
+        "Advanced Trend: Dow Theory & Trend Lengths (Primary / Secondary / Minor)",
+        "Advanced Trend: Multi-Timeframe Alignment",
+        "JUSTIFIES",
+    ),
+    (
+        "Advanced Trend: Retracement vs Reversal (Don't Call It Early)",
+        "Advanced Trend: Trend Failure — Breaker & Failure Swings",
+        "CONFIRMS_WITH",
+    ),
+    (
+        "Advanced Trend: Trading With the Trend (Entries on Pullbacks)",
+        "Fundamentals: Risk-Reward & Trade Management",
+        "WITHIN",
+    ),
 ]
 
 
 def main() -> None:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
     db = SessionLocal()
     try:
         svc = BrainService(db=db)
@@ -856,7 +1666,14 @@ def main() -> None:
         link(hub.BrainNodeID, core.BrainNodeID, "LINKS_TO")
 
         nodes_by_title = {hub.Title: hub}
-        all_fundamentals = FUNDAMENTALS + ADVANCED_FUNDAMENTALS + SMC_ICT_FUNDAMENTALS
+        all_fundamentals = (
+            FUNDAMENTALS
+            + ADVANCED_FUNDAMENTALS
+            + SMC_ICT_FUNDAMENTALS
+            + ENTRY_EXIT_FUNDAMENTALS
+            + SUPER_ADVANCED_FUNDAMENTALS
+            + TREND_FUNDAMENTALS
+        )
         for title, kind, timeframe, rules, tags in all_fundamentals:
             slug = (
                 title.lower()

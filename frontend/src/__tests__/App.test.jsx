@@ -6,9 +6,16 @@ import * as api from '../services/api'
 
 vi.mock('lightweight-charts', () => ({
   ColorType: { Solid: 'solid' },
+  LineStyle: { Solid: 0, Dashed: 2 },
   createChart: () => ({
-    addCandlestickSeries: () => ({ setData: vi.fn() }),
-    timeScale: () => ({ fitContent: vi.fn() }),
+    addCandlestickSeries: () => ({
+      setData: vi.fn(),
+      update: vi.fn(),
+      createPriceLine: vi.fn(() => ({})),
+      removePriceLine: vi.fn(),
+      setMarkers: vi.fn(),
+    }),
+    timeScale: () => ({ fitContent: vi.fn(), scrollPosition: () => 0, scrollToRealTime: vi.fn() }),
     applyOptions: vi.fn(),
     remove: vi.fn(),
   }),
@@ -20,6 +27,7 @@ vi.mock('../services/api', () => ({
   getMt5Status: vi.fn(),
   getSymbols: vi.fn(),
   getCandles: vi.fn(),
+  getMarketDataPatterns: vi.fn(),
   getImports: vi.fn(),
   getQualityIssues: vi.fn(),
   triggerMt5Sync: vi.fn(),
@@ -39,6 +47,7 @@ vi.mock('../services/api', () => ({
   runCostSensitivity: vi.fn(),
   getRiskConfig: vi.fn(),
   updateRiskConfig: vi.fn(),
+  resetRiskConfig: vi.fn(),
   getEmergencyStop: vi.fn(),
   triggerEmergencyStop: vi.fn(),
   resetEmergencyStop: vi.fn(),
@@ -146,6 +155,18 @@ beforeEach(() => {
       spread_points: 20,
     },
   ])
+  api.getMarketDataPatterns.mockResolvedValue({
+    symbol_id: 1,
+    timeframe: 'M15',
+    order_blocks: [
+      { direction: 'BUY', zone_low: 2598, zone_high: 2602, mitigated: false },
+    ],
+    breakers: [],
+    fair_value_gaps: [],
+    sweeps: [],
+    structure_events: [],
+    ote_zone: null,
+  })
   api.getAnalysisSummary.mockResolvedValue({
     symbol_id: 1,
     mtf_trend_alignment: 2,
@@ -198,6 +219,26 @@ beforeEach(() => {
     live_trading_enabled: false,
   })
   api.updateRiskConfig.mockImplementation(async (cfg) => cfg)
+  api.resetRiskConfig.mockResolvedValue({
+    max_risk_per_trade_pct: 0.0025,
+    max_concurrent_positions: 1,
+    max_trades_per_day: 20,
+    daily_loss_cutoff_pct: 0.01,
+    max_drawdown_cutoff_pct: 0.05,
+    max_spread_points: 60,
+    max_quote_age_seconds: 30,
+    min_sl_points: 50,
+    max_sl_points: 3000,
+    min_tp_points: 50,
+    max_entry_drift_atr: 0.35,
+    max_spread_atr_ratio: 0.2,
+    cooldown_minutes: 240,
+    stop_loss_mandatory: true,
+    take_profit_mandatory: true,
+    martingale_enabled: false,
+    grid_averaging_enabled: false,
+    live_trading_enabled: false,
+  })
   api.getRiskEvents.mockResolvedValue([])
   const sampleSignal = {
     signal_id: 10,
@@ -653,6 +694,15 @@ describe('GoldAI Phase 7 Dashboard', () => {
     )
     expect(screen.getByText(/Live Trading: Disabled/i)).toBeInTheDocument()
     expect(screen.getByText(/Martingale: Disabled/i)).toBeInTheDocument()
+
+    // Reset-to-defaults button restores the normal settings.
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    fireEvent.click(screen.getByRole('button', { name: /Reset to Defaults/i }))
+    await waitFor(() => expect(api.resetRiskConfig).toHaveBeenCalled())
+    await waitFor(() =>
+      expect(screen.getByLabelText(/Max Spread \(points\)/i).value).toBe('60'),
+    )
+    expect(await screen.findByText(/Risk limits reset to normal defaults/i)).toBeInTheDocument()
   })
 })
 

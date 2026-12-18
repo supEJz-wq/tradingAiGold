@@ -45,6 +45,15 @@ def update_risk_config(
     return RiskConfigSchema(**asdict(saved))
 
 
+@router.post("/config/reset-defaults", response_model=RiskConfigSchema)
+def reset_risk_config_defaults(
+    db: Session = Depends(get_db),
+) -> RiskConfigSchema:
+    """Restore all risk limits to the normal coded defaults (RiskConfig())."""
+    saved = RiskService(db=db).update_config(RiskConfig())
+    return RiskConfigSchema(**asdict(saved))
+
+
 @router.get("/emergency-stop", response_model=EmergencyStopStatusResponse)
 def get_emergency_stop(db: Session = Depends(get_db)) -> EmergencyStopStatusResponse:
     data = RiskService(db=db).get_emergency_stop_status()

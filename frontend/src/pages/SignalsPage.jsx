@@ -98,6 +98,36 @@ export default function SignalsPage() {
     loadData()
   }, [loadData])
 
+  // Live ticking clock for the monitoring strip (ages/countdown), 1s.
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), 1000)
+    return () => clearInterval(id)
+  }, [])
+
+  // Silent refresh every 30s (no loading spinner) so monitor cycles,
+  // new signals and possible-trade state stay current while watching.
+  useEffect(() => {
+    if (!selectedSymbolId) return undefined
+    const id = setInterval(async () => {
+      try {
+        const [monStatus, sigList, fwdReport, sbStatus] = await Promise.all([
+          getSignalMonitorStatus(),
+          getSignals({ symbolId: selectedSymbolId, limit: 50 }),
+          getSignalForwardReport(selectedSymbolId).catch(() => null),
+          getSignalsEngineMode().catch(() => null),
+        ])
+        setMonitor(monStatus)
+        setSignals(sigList)
+        if (fwdReport) setReport(fwdReport)
+        if (sbStatus) setBrainStatus(sbStatus)
+      } catch {
+        // Keep last known state; the strip will show staleness by age.
+      }
+    }, 30000)
+    return () => clearInterval(id)
+  }, [selectedSymbolId])
+
   const handleEvaluate = async () => {
     setEvaluating(true)
     setError(null)
@@ -164,6 +194,51 @@ export default function SignalsPage() {
   }
 
   const latest = signals[0] || null
+
+  // --- Live monitoring strip derivations (health at a glance) ---
+  const parseUtcMs = (value) => {
+    if (!value) return null
+    const text = String(value)
+    const ms = Date.parse(text.endsWith('Z') ? text : `${text}Z`)
+    return Number.isNaN(ms) ? null : ms
+  }
+  const fmtAge = (sec) => {
+    if (sec == null || sec < 0 || Number.isNaN(sec)) return '—'
+    if (sec < 60) return `${Math.floor(sec)}s ago`
+    if (sec < 3600) return `${Math.floor(sec / 60)}m ${Math.floor(sec % 60)}s ago`
+    return `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m ago`
+  }
+  const fmtCountdown = (sec) => {
+    if (sec == null || sec < 0) return '—'
+    const m = Math.floor(sec / 60)
+    const s = Math.floor(sec % 60)
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+  }
+  const lastRunMs = parseUtcMs(monitor.last_run_utc)
+  const lastRunAgeSec = lastRunMs ? (nowMs - lastRunMs) / 1000 : null
+  const nextCloseMs = (() => {
+    const d = new Date(nowMs)
+    const quarterStart = Date.UTC(
+      d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCHours(),
+      Math.floor(d.getUTCMinutes() / 15) * 15,
+    )
+    return quarterStart + 15 * 60 * 1000
+  })()
+  const nextSignalInSec = (nextCloseMs - nowMs) / 1000
+  const latestPredMs = parseUtcMs(latest?.prediction_time_utc)
+  const latestSignalAgeSec = latestPredMs ? (nowMs - latestPredMs) / 1000 : null
+  const monitorRunning = Boolean(monitor.running)
+  const monitorStale = monitorRunning && lastRunAgeSec != null && lastRunAgeSec > 150
+  const health = !monitorRunning
+    ? { label: 'MONITOR STOPPED', cls: 'border-red-500/40 bg-red-950/30', dot: 'bg-red-400', text: 'text-red-300' }
+    : monitorStale
+      ? { label: 'STALE — NO RECENT CYCLE', cls: 'border-amber-500/40 bg-amber-950/30', dot: 'bg-amber-400 animate-pulse', text: 'text-amber-300' }
+      : { label: 'LIVE MONITORING', cls: 'border-emerald-500/30 bg-emerald-950/20', dot: 'bg-emerald-400 animate-pulse', text: 'text-emerald-300' }
+  const possibleTradeText = !latest
+    ? 'No signals yet — waiting for the first completed M15 candle.'
+    : latest.risk_eligible
+      ? `POSSIBLE TRADE ${latest.final_signal} — latest signal #${latest.signal_id} is eligible (auto-execution is attempted when a signal is created).`
+      : `No trade right now — latest signal #${latest.signal_id} is ${latest.final_signal} (${(latest.eligibility_note || 'ineligible').slice(0, 110)}). Next signal at candle close.`
 
   return (
     <div className="space-y-6">
@@ -235,6 +310,49 @@ export default function SignalsPage() {
         <LoadingState message="Loading AI signal state..." />
       ) : (
         <div className="space-y-6">
+          <div className={`rounded-lg border p-3.5 ${health.cls}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={`h-2.5 w-2.5 rounded-full ${health.dot}`} />
+                <span className={`text-xs font-semibold tracking-wide ${health.text}`}>
+                  {health.label}
+                </span>
+                <span className="text-[11px] text-neutral-400">
+                  Mode {brainStatus.mode || 'AI_ONLY'} ·{' '}
+                  {monitor.sync_from_mt5 ? 'MT5 sync ON' : 'MT5 sync OFF'} · thresholds{' '}
+                  {monitor.buy_threshold != null && monitor.sell_threshold != null
+                    ? `${monitor.buy_threshold}/${monitor.sell_threshold}`
+                    : 'bundle'}
+                </span>
+              </div>
+              <span className="text-[11px] text-neutral-400">
+                Cycles: {monitor.cycles_completed || 0}
+                {monitor.last_error ? ` · Last error: ${String(monitor.last_error).slice(0, 60)}` : ''}
+              </span>
+            </div>
+            <div className="mt-2.5 grid gap-2 text-xs sm:grid-cols-3">
+              <div className="rounded border border-neutral-800 bg-neutral-950/60 px-2.5 py-1.5">
+                <span className="text-neutral-500">Last cycle run: </span>
+                <span className="font-medium text-neutral-200">{fmtAge(lastRunAgeSec)}</span>
+              </div>
+              <div className="rounded border border-neutral-800 bg-neutral-950/60 px-2.5 py-1.5">
+                <span className="text-neutral-500">Next signal in: </span>
+                <span className="font-medium text-neutral-200 tabular-nums">
+                  {fmtCountdown(nextSignalInSec)}
+                </span>
+              </div>
+              <div className="rounded border border-neutral-800 bg-neutral-950/60 px-2.5 py-1.5">
+                <span className="text-neutral-500">Latest signal: </span>
+                <span className="font-medium text-neutral-200">
+                  {latest
+                    ? `#${latest.signal_id} ${latest.final_signal} · ${fmtAge(latestSignalAgeSec)}`
+                    : '—'}
+                </span>
+              </div>
+            </div>
+            <p className="mt-2 text-xs text-neutral-300">{possibleTradeText}</p>
+          </div>
+
           <div className="rounded-lg border border-indigo-500/30 bg-indigo-950/20 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -294,7 +412,9 @@ export default function SignalsPage() {
               value={activeModel ? activeModel.model_version : 'None Approved'}
               subtitle={
                 activeModel
-                  ? `${activeModel.model_type} · ${activeModel.feature_scope}`
+                  ? `${activeModel.model_type} · ${activeModel.feature_scope}${
+                      brainStatus.mode === 'BRAIN_ONLY' ? ' · carrier only (brain decides)' : ''
+                    }`
                   : 'Approve a trained model in AI Training Center'
               }
               tone={activeModel ? 'ok' : 'warn'}
@@ -414,7 +534,9 @@ export default function SignalsPage() {
                       <th className="py-2 pr-3">P(SELL)</th>
                       <th className="py-2 pr-3">P(HOLD)</th>
                       <th className="py-2 pr-3">Eligible</th>
-                      <th className="py-2">Model</th>
+                      <th className="py-2">
+                        {brainStatus.mode === 'BRAIN_ONLY' ? 'Carrier Model (record-only)' : 'Model'}
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-neutral-800/60 tabular-nums">
@@ -443,6 +565,13 @@ export default function SignalsPage() {
                     ))}
                   </tbody>
                 </table>
+                {brainStatus.mode === 'BRAIN_ONLY' && (
+                  <p className="mt-2 text-[11px] text-neutral-500">
+                    BRAIN_ONLY: direction was decided by Second Brain recall/evidence. P(BUY/SELL/HOLD)
+                    and the carrier model are recorded for transparency and scenario context — the AI
+                    probabilities did not vote.
+                  </p>
+                )}
               </div>
             )}
           </div>
